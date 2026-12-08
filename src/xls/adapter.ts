@@ -21,6 +21,7 @@ import {
   SheetNotFoundError,
 } from '../errors.js';
 import type { CellValue, Row } from '../types.js';
+import { checkAbort } from '../utils/abort.js';
 import { applyKeepBlankRows } from '../utils/blankRow.js';
 
 export interface XlsStreamOptions {
@@ -71,12 +72,6 @@ function resolveOptions(o: XlsStreamOptions | undefined): ResolvedXlsOptions {
     keepBlankRows: o?.keepBlankRows ?? false,
     signal: o?.signal,
   };
-}
-
-function checkAbort(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) {
-    throw signal.reason ?? new DOMException('Aborted', 'AbortError');
-  }
 }
 
 interface XlsxModule {

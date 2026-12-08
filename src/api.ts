@@ -17,6 +17,7 @@ import { detectFormat, type SpreadsheetFormat } from './formatDetect.js';
 import { openXlsxWorkbook, streamXlsxRows } from './xlsx/reader.js';
 import { openCsvWorkbook, streamCsvRows } from './csv/reader.js';
 import { openXlsWorkbook, streamXlsRows } from './xls/adapter.js';
+import { checkAbort } from './utils/abort.js';
 import type { Row } from './types.js';
 
 export interface WorkbookInfo {
@@ -115,9 +116,7 @@ async function* dispatch(
   file: File,
   o: ReadOptions,
 ): AsyncGenerator<Row, void, unknown> {
-  if (o.signal?.aborted) {
-    throw o.signal.reason ?? new DOMException('Aborted', 'AbortError');
-  }
+  checkAbort(o.signal);
   const format = await detectFormat(file);
 
   let inner: AsyncIterable<Row>;
