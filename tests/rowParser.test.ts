@@ -343,6 +343,26 @@ describe('createRowParser — pending buffer cap', () => {
   });
 });
 
+describe('createRowParser — cell count and inline text caps (#12)', () => {
+  it('throws XlsxStreamError when a row repeats a cell past 16 384 cells', () => {
+    const xml = `<sheetData><row r="1">${'<c r="A1"><v>1</v></c>'.repeat(16385)}</row></sheetData>`;
+    expect(() => parseAll(xml)).toThrow('Row has more than 16384 cells');
+  });
+
+  it('accepts a row of exactly 16 384 cells', () => {
+    const xml = `<sheetData><row r="1">${'<c r="A1"><v>1</v></c>'.repeat(16384)}</row></sheetData>`;
+    expect(parseAll(xml)).toEqual([[1]]);
+  });
+
+  it('throws XlsxStreamError when <t> runs of one cell exceed the text cap', () => {
+    const half = `<t>${'x'.repeat(MAX_PENDING_LENGTH / 2 + 1)}</t>`;
+    const p = createRowParser(ctx());
+    p.push('<sheetData><row r="1"><c r="A1" t="inlineStr"><is>');
+    p.push(half);
+    expect(() => p.push(half)).toThrow(XlsxStreamError);
+  });
+});
+
 describe('createRowParser — resumable scan and text cap', () => {
   it('throws XlsxStreamError on an unclosed <v> whose text exceeds the cap', () => {
     const p = createRowParser(ctx());

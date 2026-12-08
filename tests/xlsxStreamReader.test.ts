@@ -318,6 +318,16 @@ describe('streamXlsxRows — lazy sharedStrings with maxRows', () => {
     expect(rows).toEqual([['item-0'], ['item-1'], ['item-2']]);
   });
 
+  it('throws XlsxStreamError when one <si> outgrows sharedStringsMaxBytes (#12)', async () => {
+    const xlsx = await buildXlsx({
+      rawSharedStringsXml: `<sst><si>${'<r><t>abcdefgh</t></r>'.repeat(100)}`, // never closed
+      sheets: [{ name: 'S', sheetData: sharedStringSheet(1) }],
+    });
+    await expect(
+      collect(streamXlsxRows(asFile(xlsx), { maxRows: 1, sharedStringsMaxBytes: 500, keepBlankRows: true })),
+    ).rejects.toThrow('A single shared string exceeds sharedStringsMaxBytes (500)');
+  });
+
   it('resolves sparse shared-string indices when using maxRows', async () => {
     // Row 1 → index 0, row 2 → index 99: both must resolve despite index gap.
     const strings = ['first', ...Array<string>(98).fill('filler'), 'last'];

@@ -25,6 +25,7 @@ import {
   InvalidOpcPackageError,
   SharedStringsTooLargeError,
   SheetNotFoundError,
+  XlsxStreamError,
 } from '../errors.js';
 import {
   type ZipEntry,
@@ -253,7 +254,14 @@ async function* streamXlsxRowsImpl(
     checkAbort(signal);
     [sharedStrings, dateFormatStyleIds] = await abortable(
       Promise.all([
-        loadSharedStringsSelective(file, entryByPath, paths.sharedStrings, neededIndices, signal),
+        loadSharedStringsSelective(
+          file,
+          entryByPath,
+          paths.sharedStrings,
+          neededIndices,
+          opts.sharedStringsMaxBytes,
+          signal,
+        ),
         stylesPromise,
       ]),
       signal,
@@ -460,6 +468,7 @@ async function loadSharedStringsSelective(
   entryByPath: Map<string, ZipEntry>,
   path: string,
   needed: Set<number>,
+  maxBytes: number,
   signal: AbortSignal | undefined,
 ): Promise<string[]> {
   const entry = entryByPath.get(path.toLowerCase());
@@ -534,6 +543,12 @@ async function loadSharedStringsSelective(
       buf += value;
       processBuf();
       if (done) break;
+      // One unfinished <si> (e.g. endless <r><t> runs) or tag must not grow without bound.
+      if (siAccum.length + buf.length > maxBytes) {
+        throw new XlsxStreamError(
+          `A single shared string exceeds sharedStringsMaxBytes (${maxBytes}); sharedStrings.xml is malformed`,
+        );
+      }
     }
   } finally {
     try { await reader.cancel(); } catch { /* already closed */ }

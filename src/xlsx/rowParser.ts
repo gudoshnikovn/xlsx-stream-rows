@@ -223,6 +223,11 @@ export function createRowParser(ctx: RowParserContext): RowParser {
         break;
       case 'c': {
         if (!inRow) return;
+        if (rowCells.length > MAX_COL) {
+          throw new XlsxStreamError(
+            `Row has more than ${MAX_COL + 1} cells (Excel's column count); sheet XML is malformed`,
+          );
+        }
         const ref = attrs.get('r');
         const col = ref !== undefined ? colFromRef(ref) : colCursor;
         if (col < 0) {
@@ -296,7 +301,14 @@ export function createRowParser(ctx: RowParserContext): RowParser {
         textOut = '';
         break;
       case 't':
-        if (inT && cell) cell.inlineText += textOut + decodeXml(textRaw);
+        if (inT && cell) {
+          cell.inlineText += textOut + decodeXml(textRaw);
+          if (cell.inlineText.length > MAX_PENDING_LENGTH) {
+            throw new XlsxStreamError(
+              `Inline string text exceeds ${MAX_PENDING_LENGTH} characters; sheet XML is malformed`,
+            );
+          }
+        }
         inT = false;
         textRaw = '';
         textOut = '';
