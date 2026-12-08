@@ -81,9 +81,10 @@ interface XlsxModule {
   utils: {
     sheet_to_json: (
       sheet: XlsxSheet,
-      opts?: { header?: 1; raw?: boolean; defval?: unknown; blankrows?: boolean; UTC?: boolean },
+      opts?: { header?: 1; raw?: boolean; defval?: unknown; blankrows?: boolean },
     ) => unknown[][];
     decode_range: (ref: string) => { s: { r: number; c: number } };
+    decode_cell: (address: string) => { r: number; c: number };
   };
 }
 
@@ -161,26 +162,29 @@ async function* streamXlsRowsImpl(
     throw new SheetNotFoundError(sheetName, wb.SheetNames);
   }
 
-  if (opts.parseDates) utcDates(sheet, xlsx, wb.Workbook?.WBProps?.date1904 === true);
+  const dates = opts.parseDates
+    ? takeDates(sheet, xlsx, wb.Workbook?.WBProps?.date1904 === true)
+    : new Map<number, [number, Date][]>();
 
-  // header: 1 → array-of-arrays. raw: true → keep numeric/Date as-is rather
+  // header: 1 → array-of-arrays. raw: true → keep numeric values as-is rather
   // than stringifying. blankrows: true → blank rows are filtered below, by the
-  // same rule as XLSX/CSV (SheetJS keeps rows of "" cells). UTC: true → yield
-  // our Dates as-is instead of shifting them to local time.
+  // same rule as XLSX/CSV (SheetJS keeps rows of "" cells).
   const rows = xlsx.utils.sheet_to_json(sheet, {
     header: 1,
     raw: true,
     blankrows: true,
-    UTC: true,
   });
-  // SheetJS starts at the first row of `!ref` (e.g. A3), not at row 1.
+  // SheetJS starts at the first row and column of `!ref` (e.g. B3), not at A1.
   const ref = sheet['!ref'];
-  const leading =
-    opts.keepBlankRows && typeof ref === 'string' ? xlsx.utils.decode_range(ref).s.r : 0;
+  const start = typeof ref === 'string' ? xlsx.utils.decode_range(ref).s : { r: 0, c: 0 };
+  const leading = opts.keepBlankRows ? start.r : 0;
 
   let yielded = 0;
   for (let i = -leading; i < rows.length; i++) {
     checkAbort(signal);
+    if (i >= 0) {
+      for (const [c, d] of dates.get(start.r + i) ?? []) rows[i]![c - start.c] = d;
+    }
     const row = i < 0 ? [] : applyKeepBlankRows(normaliseRow(rows[i]!), opts.keepBlankRows);
     if (row === undefined) continue;
     yield row;
@@ -190,21 +194,30 @@ async function* streamXlsRowsImpl(
 }
 
 /**
- * Turn date-formatted numeric cells into Dates with our own converter, so XLS
- * dates are the same UTC instants the XLSX reader returns. SheetJS's own
- * conversion differs at serial 60 and drops milliseconds, and sheet_to_json
- * shifts its Dates to local time.
+ * Convert date-formatted numeric cells with our own converter, so XLS dates
+ * are the same UTC instants the XLSX reader returns, whatever the SheetJS
+ * version (its own Dates are local time in some versions, differ at serial 60
+ * and drop milliseconds). Drops each cell's format so sheet_to_json leaves the
+ * number alone, and returns the Dates as row → [column, Date][].
  */
-function utcDates(sheet: XlsxSheet, xlsx: XlsxModule, date1904: boolean): void {
+function takeDates(
+  sheet: XlsxSheet,
+  xlsx: XlsxModule,
+  date1904: boolean,
+): Map<number, [number, Date][]> {
+  const dates = new Map<number, [number, Date][]>();
   for (const key in sheet) {
     if (key.startsWith('!')) continue;
     const cell = sheet[key] as { t?: string; v?: unknown; z?: unknown };
     if (cell.t !== 'n' || typeof cell.v !== 'number' || typeof cell.z !== 'string') continue;
     if (!xlsx.SSF.is_date(cell.z)) continue;
-    cell.t = 'd';
+    delete cell.z;
+    const { r, c } = xlsx.utils.decode_cell(key);
     // 1904 serial + 1462 = 1900 serial for the same day (as in rowParser).
-    cell.v = excelSerialToDate(date1904 ? cell.v + 1462 : cell.v);
+    const d = excelSerialToDate(date1904 ? cell.v + 1462 : cell.v);
+    dates.get(r)?.push([c, d]) ?? dates.set(r, [[c, d]]);
   }
+  return dates;
 }
 
 function normaliseRow(raw: unknown[]): Row {

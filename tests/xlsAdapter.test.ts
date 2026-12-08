@@ -136,12 +136,13 @@ describe('streamXlsRows', () => {
   });
 
   // Cells are written as serials (not Dates, which SheetJS writes in local
-  // time) so these tests give the same result in every time zone.
+  // time) so these tests give the same result in every time zone. They start
+  // at B2 to check that dates land in the right row and column.
   function buildDateXls(date1904: boolean, serials: number[]): Uint8Array {
-    const ws: XLSX.WorkSheet = { '!ref': `A1:B${serials.length}` };
+    const ws: XLSX.WorkSheet = { '!ref': `B2:C${serials.length + 1}` };
     serials.forEach((v, i) => {
-      ws[`A${i + 1}`] = { t: 'n', v, z: 'yyyy-mm-dd hh:mm' };
-      ws[`B${i + 1}`] = { t: 'n', v, z: '0.00' };
+      ws[`B${i + 2}`] = { t: 'n', v, z: 'yyyy-mm-dd hh:mm' };
+      ws[`C${i + 2}`] = { t: 'n', v, z: '0.00' };
     });
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'S1');
