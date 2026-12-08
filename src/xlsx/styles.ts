@@ -31,8 +31,9 @@ const BUILTIN_DATE_IDS: ReadonlySet<number> = new Set([
 /**
  * Detect whether a `formatCode` string represents a date/time format.
  *
- * Strips quoted literals (`"text"`, `'text'`) and bracketed sections
- * (`[Red]`, `[$-409]`), then tests for any unambiguous date/time token.
+ * Strips quoted literals (`"text"`, `'text'`), backslash-escaped characters
+ * (`\h`) and bracketed sections (`[Red]`, `[$-409]`), then tests for any
+ * unambiguous date/time token.
  *
  * `m` alone is ambiguous (month vs. minute depending on neighbouring tokens),
  * but every realistic month-only format contains an `m`. We accept `m` as a
@@ -40,10 +41,8 @@ const BUILTIN_DATE_IDS: ReadonlySet<number> = new Set([
  * that visually display like dates, which is what the user asked for anyway.
  */
 function isDateFormatCode(code: string): boolean {
-  const stripped = code
-    .replace(/"[^"]*"/g, '')
-    .replace(/'[^']*'/g, '')
-    .replace(/\[[^\]]*\]/g, '');
+  // One left-to-right pass, so `\"` outside quotes and `\` inside quotes don't confuse each other.
+  const stripped = code.replace(/"[^"]*"|'[^']*'|\\.|\[[^\]]*\]/g, '');
   return /[ymdhsYMDHS]/.test(stripped);
 }
 
