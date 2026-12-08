@@ -12,6 +12,7 @@ import {
   readRows,
   streamRows,
   FormatNotSupportedError,
+  XlsFileTooLargeError,
 } from '../src/index.js';
 import { asFile } from './helpers/buildZip.js';
 import { buildXlsx } from './helpers/buildXlsx.js';
@@ -292,5 +293,35 @@ describe('streamRows / readRows', () => {
       signal: ac.signal,
     });
     expect(rows).toEqual([['name'], ['Alice']]);
+  });
+
+  it('forwards sheetName, parseDates and maxRows through the XLSX code path', async () => {
+    const xlsx = await buildXlsx({
+      stylesXml: `<styleSheet>
+        <cellXfs count="1"><xf numFmtId="14" applyNumberFormat="1"/></cellXfs>
+      </styleSheet>`,
+      sheets: [
+        { name: 'A', sheetData: '<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>' },
+        {
+          name: 'B',
+          sheetData:
+            '<sheetData><row r="1"><c r="A1" s="0"><v>44197</v></c></row>' +
+            '<row r="2"><c r="A2"><v>2</v></c></row></sheetData>',
+        },
+      ],
+    });
+    const rows = await readRows(asFile(xlsx, 'wb.xlsx'), {
+      sheetName: 'B',
+      parseDates: false,
+      maxRows: 1,
+    });
+    expect(rows).toEqual([[44197]]);
+  });
+
+  it('forwards xlsMaxBytes through the XLS code path', async () => {
+    const xls = buildXls([['a']]);
+    await expect(readRows(asNamedFile(xls, 'book.xls'), { xlsMaxBytes: 10 })).rejects.toThrow(
+      XlsFileTooLargeError,
+    );
   });
 });

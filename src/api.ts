@@ -119,39 +119,22 @@ async function* dispatch(
   checkAbort(o.signal);
   const format = await detectFormat(file);
 
+  // XLSX/XLS option names match ReadOptions; each reader ignores fields it doesn't know.
   let inner: AsyncIterable<Row>;
   switch (format) {
-    case 'xlsx': {
-      const xlsxOpts: Parameters<typeof streamXlsxRows>[1] = {};
-      if (o.maxRows !== undefined) xlsxOpts.maxRows = o.maxRows;
-      if (o.sheetName !== undefined) xlsxOpts.sheetName = o.sheetName;
-      if (o.parseDates !== undefined) xlsxOpts.parseDates = o.parseDates;
-      if (o.sharedStringsMaxBytes !== undefined)
-        xlsxOpts.sharedStringsMaxBytes = o.sharedStringsMaxBytes;
-      if (o.keepBlankRows !== undefined) xlsxOpts.keepBlankRows = o.keepBlankRows;
-      if (o.signal !== undefined) xlsxOpts.signal = o.signal;
-      inner = streamXlsxRows(file, xlsxOpts);
+    case 'xlsx':
+      inner = streamXlsxRows(file, o);
       break;
-    }
+    case 'xls':
+      inner = streamXlsRows(file, o);
+      break;
     case 'csv': {
-      const csvOpts: Parameters<typeof streamCsvRows>[1] = {};
-      if (o.maxRows !== undefined) csvOpts.maxRows = o.maxRows;
-      if (o.csvEncoding !== undefined) csvOpts.encoding = o.csvEncoding;
-      if (o.separator !== undefined) csvOpts.separator = o.separator;
-      if (o.keepBlankRows !== undefined) csvOpts.keepBlankRows = o.keepBlankRows;
-      if (o.signal !== undefined) csvOpts.signal = o.signal;
-      inner = streamCsvRows(file, csvOpts);
-      break;
-    }
-    case 'xls': {
-      const xlsOpts: Parameters<typeof streamXlsRows>[1] = {};
-      if (o.maxRows !== undefined) xlsOpts.maxRows = o.maxRows;
-      if (o.sheetName !== undefined) xlsOpts.sheetName = o.sheetName;
-      if (o.parseDates !== undefined) xlsOpts.parseDates = o.parseDates;
-      if (o.xlsMaxBytes !== undefined) xlsOpts.xlsMaxBytes = o.xlsMaxBytes;
-      if (o.keepBlankRows !== undefined) xlsOpts.keepBlankRows = o.keepBlankRows;
-      if (o.signal !== undefined) xlsOpts.signal = o.signal;
-      inner = streamXlsRows(file, xlsOpts);
+      // Leave `encoding` absent when `csvEncoding` isn't given: undefined means BOM sniffing (#6).
+      const { csvEncoding, ...rest } = o;
+      inner = streamCsvRows(
+        file,
+        csvEncoding === undefined ? rest : { ...rest, encoding: csvEncoding },
+      );
       break;
     }
   }
