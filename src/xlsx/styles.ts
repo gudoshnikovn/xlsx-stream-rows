@@ -49,7 +49,8 @@ function isDateFormatCode(code: string): boolean {
 const TAG_PREFIX = '(?:[a-zA-Z][\\w-]*:)?';
 
 const NUMFMT_RE = new RegExp(
-  `<${TAG_PREFIX}numFmt\\b([^/>]*)/?>`,
+  // Quoted values are matched whole: formatCode may contain `/` (dd/mm/yyyy) or `>`.
+  `<${TAG_PREFIX}numFmt\\b((?:"[^"]*"|'[^']*'|[^'"/>])*)/?>`,
   'g',
 );
 

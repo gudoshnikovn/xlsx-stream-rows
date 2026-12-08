@@ -125,6 +125,22 @@ describe('streamRows / readRows', () => {
     expect(await readRows(asFile(xlsx, 'wb.xlsx'))).toEqual([['Alice', 42]]);
   });
 
+  it('reads cells with a custom slash date format as Date (#11)', async () => {
+    const xlsx = await buildXlsx({
+      stylesXml: `<styleSheet>
+        <numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts>
+        <cellXfs count="1"><xf numFmtId="164" applyNumberFormat="1"/></cellXfs>
+      </styleSheet>`,
+      sheets: [
+        {
+          name: 'A',
+          sheetData: '<sheetData><row r="1"><c r="A1" s="0"><v>44197</v></c></row></sheetData>',
+        },
+      ],
+    });
+    expect(await readRows(asFile(xlsx, 'wb.xlsx'))).toEqual([[new Date(Date.UTC(2021, 0, 1))]]);
+  });
+
   it.each([
     ['macros.xlsm', 'xlsm'],
     ['template.xltx', 'xltx'],

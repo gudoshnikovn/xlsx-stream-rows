@@ -123,8 +123,14 @@ describe('parseDateFormatMask', () => {
     expect(maskFor(formatCode).size).toBe(0);
   });
 
-  it.each([['dd\\.mm\\.yyyy'], ['h\\:mm'], ['yyyy\\-mm\\-dd\\ hh:mm']])(
-    'still detects date formats with escaped separators: %s',
+  it.each([
+    ['dd\\.mm\\.yyyy'],
+    ['dd/mm/yyyy'],
+    ['dd\\/mm\\/yyyy'],
+    ['h\\:mm'],
+    ['yyyy\\-mm\\-dd\\ hh:mm'],
+  ])(
+    'still detects date formats with escaped or slash separators: %s',
     (formatCode) => {
       expect(maskFor(formatCode)).toEqual(new Set([0]));
     },
