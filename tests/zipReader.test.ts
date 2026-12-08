@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  EntryTooLargeError,
   InvalidLocalHeaderError,
   NotAZipError,
   UnsupportedCompressionError,
@@ -160,6 +161,15 @@ describe('readEntryToString', () => {
     const file = asFile(zip);
     const entry = (await readZipEntries(file))[0]!;
     await expect(readEntryToString(file, entry, 1024)).rejects.toThrow(/exceeds limit/);
+  });
+
+  it('enforces the cap on decoded bytes when the CD size is forged', async () => {
+    const data = utf8('x'.repeat(100_000));
+    const zip = await buildZip([{ name: 'bomb.xml', data, method: 8 }]);
+    const file = asFile(zip);
+    const entry = (await readZipEntries(file))[0]!;
+    const forged = { ...entry, uncompressedSize: 10 };
+    await expect(readEntryToString(file, forged, 10)).rejects.toBeInstanceOf(EntryTooLargeError);
   });
 });
 

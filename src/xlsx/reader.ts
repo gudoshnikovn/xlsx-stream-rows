@@ -25,6 +25,7 @@ import {
   InvalidOpcPackageError,
   SharedStringsTooLargeError,
   SheetNotFoundError,
+  XlsxStreamError,
 } from '../errors.js';
 import {
   type ZipEntry,
@@ -38,10 +39,16 @@ import {
   resolvePackagePaths,
   resolveWorkbookPath,
 } from '../zip/opcResolver.js';
-import { parseSharedStrings, parseSingleSharedString, parseSheets } from './xmlParser.js';
+import {
+  isDate1904,
+  parseSharedStrings,
+  parseSingleSharedString,
+  parseSheets,
+} from './xmlParser.js';
 import { parseDateFormatMask } from './styles.js';
 import { createRowParser } from './rowParser.js';
 import { checkAbort, abortable } from '../utils/abort.js';
+import { applyKeepBlankRows } from '../utils/blankRow.js';
 import type { Row } from '../types.js';
 
 const ROOT_RELS_PATH = '_rels/.rels';
@@ -59,6 +66,11 @@ export interface XlsxStreamOptions {
   sheetName?: string;
   parseDates?: boolean;
   sharedStringsMaxBytes?: number;
+  /**
+   * Yield blank rows as `[]`, including rows the sheet XML omits, so the row
+   * at index `i` is spreadsheet row `i + 1`. Default `false`: skip them.
+   */
+  keepBlankRows?: boolean;
   signal?: AbortSignal;
 }
 
@@ -67,6 +79,7 @@ interface ResolvedOptions {
   sheetName: string | undefined;
   parseDates: boolean;
   sharedStringsMaxBytes: number;
+  keepBlankRows: boolean;
   signal: AbortSignal | undefined;
 }
 
@@ -76,6 +89,7 @@ function resolveOptions(o: XlsxStreamOptions | undefined): ResolvedOptions {
     sheetName: o?.sheetName,
     parseDates: o?.parseDates ?? true,
     sharedStringsMaxBytes: o?.sharedStringsMaxBytes ?? DEFAULT_SHARED_STRINGS_MAX,
+    keepBlankRows: o?.keepBlankRows ?? false,
     signal: o?.signal,
   };
 }
@@ -206,7 +220,7 @@ async function* streamXlsxRowsImpl(
   const { signal } = opts;
   checkAbort(signal);
 
-  const { paths, entryByPath, sheetEntryByName, sheetNames } = await resolvePackage(
+  const { paths, workbookXml, entryByPath, sheetEntryByName, sheetNames } = await resolvePackage(
     file,
     signal,
   );
@@ -234,17 +248,32 @@ async function* streamXlsxRowsImpl(
     // the first maxRows rows, then load just those entries. Memory is
     // proportional to the number of rows read, not to sharedStrings size.
     const neededIndices = await abortable(
-      collectSharedStringIndices(file, sheetEntry, opts.maxRows, signal),
+      collectSharedStringIndices(file, sheetEntry, opts.maxRows, opts.keepBlankRows, signal),
       signal,
     );
     checkAbort(signal);
     [sharedStrings, dateFormatStyleIds] = await abortable(
       Promise.all([
-        loadSharedStringsSelective(file, entryByPath, paths.sharedStrings, neededIndices, signal),
+        loadSharedStringsSelective(
+          file,
+          entryByPath,
+          paths.sharedStrings,
+          neededIndices,
+          opts.sharedStringsMaxBytes,
+          signal,
+        ),
         stylesPromise,
       ]),
       signal,
     );
+    // Pass 1 counted rows of "" or missing strings as data; if any exist, the
+    // reader may skip such rows and need strings pass 1 never saw.
+    if (!opts.keepBlankRows && [...neededIndices].some((i) => !sharedStrings[i])) {
+      sharedStrings = await abortable(
+        loadSharedStrings(file, entryByPath, paths.sharedStrings, opts.sharedStringsMaxBytes),
+        signal,
+      );
+    }
   } else {
     [sharedStrings, dateFormatStyleIds] = await abortable(
       Promise.all([
@@ -272,6 +301,8 @@ async function* streamXlsxRowsImpl(
     sharedStrings,
     dateFormatStyleIds,
     parseDates: opts.parseDates,
+    date1904: isDate1904(workbookXml),
+    trackRowGaps: opts.keepBlankRows,
   });
 
   let yielded = 0;
@@ -281,7 +312,9 @@ async function* streamXlsxRowsImpl(
       checkAbort(signal);
       const { done, value } = await abortable(reader.read(), signal);
       if (done) {
-        for (const row of parser.end()) {
+        for (const parsed of withGaps(parser.end(), parser.lastGaps())) {
+          const row = applyKeepBlankRows(parsed, opts.keepBlankRows);
+          if (row === undefined) continue;
           yield row;
           yielded++;
           if (yielded >= opts.maxRows) return;
@@ -289,7 +322,9 @@ async function* streamXlsxRowsImpl(
         }
         return;
       }
-      for (const row of parser.push(value)) {
+      for (const parsed of withGaps(parser.push(value), parser.lastGaps())) {
+        const row = applyKeepBlankRows(parsed, opts.keepBlankRows);
+        if (row === undefined) continue;
         yield row;
         yielded++;
         if (yielded >= opts.maxRows) return;
@@ -312,6 +347,14 @@ async function* streamXlsxRowsImpl(
 }
 
 // ─── helpers ────────────────────────────────────────────────────────────────
+
+/** Yields each parsed row, preceded by one `[]` per missing row before it. */
+function* withGaps(rows: Row[], gaps: readonly number[]): Generator<Row> {
+  for (let i = 0; i < rows.length; i++) {
+    for (let g = gaps[i] ?? 0; g > 0; g--) yield [];
+    yield rows[i]!;
+  }
+}
 
 async function loadSharedStrings(
   file: Blob,
@@ -341,154 +384,55 @@ async function loadDateFormatMask(
 
 // ─── lazy sharedStrings helpers ──────────────────────────────────────────────
 
-function ssiLocalName(rawName: string): string {
-  const colon = rawName.indexOf(':');
-  return colon === -1 ? rawName : rawName.slice(colon + 1);
-}
-
-function ssiTagClose(s: string, start: number): number {
-  let q = 0;
-  for (let i = start; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (q !== 0) { if (c === q) q = 0; }
-    else if (c === 0x22 || c === 0x27) q = c;
-    else if (c === 0x3e) return i;
-  }
-  return -1;
-}
-
 /**
- * Pass 1 of the lazy-sharedStrings path: stream the sheet XML and collect the
- * set of shared-string indices referenced by the first `maxRows` rows.
+ * Pass 1 of the lazy-sharedStrings path: run the real row parser over the
+ * sheet and collect the shared-string indices referenced by the rows the
+ * reader will yield first (`maxRows` of them, counted as the reader counts).
+ *
+ * Each lookup is recorded and answered with a non-empty stand-in, so blank-row
+ * decisions match the reader's except for rows whose strings turn out to be
+ * `""` or missing; the caller checks for those after loading.
  */
 async function collectSharedStringIndices(
   file: Blob,
   sheetEntry: ZipEntry,
   maxRows: number,
+  keepBlankRows: boolean,
   signal: AbortSignal | undefined,
 ): Promise<Set<number>> {
   const indices = new Set<number>();
+  const recorder = new Proxy<string[]>([], {
+    get(target, key) {
+      if (typeof key === 'string') {
+        const idx = Number(key);
+        if (Number.isInteger(idx) && idx >= 0) {
+          indices.add(idx);
+          return 'x';
+        }
+      }
+      return Reflect.get(target, key);
+    },
+  });
+  const parser = createRowParser({
+    sharedStrings: recorder,
+    dateFormatStyleIds: new Set(),
+    parseDates: false,
+    trackRowGaps: keepBlankRows,
+  });
 
   const stream = await abortable(openDecompressedStream(file, sheetEntry), signal);
   const td = new TextDecoderStream('utf-8') as unknown as ReadableWritablePair<string, Uint8Array>;
   const reader = stream.pipeThrough(td).getReader();
 
-  let pending = '';
-  let rowsDone = 0;
-  let inRow = false;
-  let isSCell = false;
-  let inV = false;
-  let vText = '';
-
-  function onStart(rawName: string, attrsStr: string, selfClose: boolean): boolean {
-    const name = ssiLocalName(rawName);
-    switch (name) {
-      case 'row':
-        inRow = true;
-        break;
-      case 'c':
-        if (inRow) isSCell = /\bt\s*=\s*["']s["']/.test(attrsStr);
-        break;
-      case 'v':
-        if (isSCell && inRow) { inV = true; vText = ''; }
-        break;
+  let counted = 0;
+  // Returns true once `maxRows` rows are covered.
+  function count(rows: Row[]): boolean {
+    const gaps = parser.lastGaps();
+    for (let i = 0; i < rows.length; i++) {
+      if (keepBlankRows) counted += (gaps[i] ?? 0) + 1;
+      else if (applyKeepBlankRows(rows[i]!, false) !== undefined) counted++;
+      if (counted >= maxRows) return true;
     }
-    return selfClose ? onEnd(rawName) : false;
-  }
-
-  function onEnd(rawName: string): boolean {
-    const name = ssiLocalName(rawName.trimEnd());
-    switch (name) {
-      case 'row':
-        inRow = false;
-        isSCell = false;
-        rowsDone++;
-        if (rowsDone >= maxRows) return true;
-        break;
-      case 'c':
-        isSCell = false;
-        inV = false;
-        break;
-      case 'v':
-        if (inV) {
-          const idx = Number.parseInt(vText.trim(), 10);
-          if (Number.isFinite(idx)) indices.add(idx);
-          inV = false;
-        }
-        break;
-    }
-    return false;
-  }
-
-  // Returns true when maxRows is reached and further processing can stop.
-  function processChunk(input: string): boolean {
-    const buf = pending + input;
-    const n = buf.length;
-    let i = 0;
-
-    while (i < n) {
-      const lt = buf.indexOf('<', i);
-
-      if (lt === -1) {
-        if (inV) vText += buf.slice(i);
-        pending = '';
-        return false;
-      }
-
-      if (inV && lt > i) vText += buf.slice(i, lt);
-
-      if (lt + 1 >= n) {
-        pending = buf.slice(lt);
-        return false;
-      }
-
-      const c1 = buf.charCodeAt(lt + 1);
-
-      if (c1 === 0x3f /* ? */) {
-        const end = buf.indexOf('?>', lt + 2);
-        if (end === -1) { pending = buf.slice(lt); return false; }
-        i = end + 2;
-        continue;
-      }
-      if (c1 === 0x21 /* ! */) {
-        if (buf.charCodeAt(lt + 2) === 0x2d && buf.charCodeAt(lt + 3) === 0x2d) {
-          const end = buf.indexOf('-->', lt + 4);
-          if (end === -1) { pending = buf.slice(lt); return false; }
-          i = end + 3;
-        } else {
-          const end = buf.indexOf('>', lt + 2);
-          if (end === -1) { pending = buf.slice(lt); return false; }
-          i = end + 1;
-        }
-        continue;
-      }
-
-      const gt = ssiTagClose(buf, lt + 1);
-      if (gt === -1) { pending = buf.slice(lt); return false; }
-
-      const content = buf.slice(lt + 1, gt);
-      let stop = false;
-
-      if (content.charCodeAt(0) === 0x2f) {
-        stop = onEnd(content.slice(1));
-      } else {
-        let body = content;
-        const selfClose = body.charCodeAt(body.length - 1) === 0x2f;
-        if (selfClose) body = body.slice(0, -1).trimEnd();
-        let nameEnd = 0;
-        while (nameEnd < body.length) {
-          const c = body.charCodeAt(nameEnd);
-          if (c <= 0x20 || c === 0x2f) break;
-          nameEnd++;
-        }
-        stop = onStart(body.slice(0, nameEnd), body.slice(nameEnd), selfClose);
-      }
-
-      i = gt + 1;
-      if (stop) { pending = ''; return true; }
-    }
-
-    pending = i < n ? buf.slice(i) : '';
     return false;
   }
 
@@ -496,8 +440,11 @@ async function collectSharedStringIndices(
     while (true) {
       checkAbort(signal);
       const { done, value } = await abortable(reader.read(), signal);
-      if (done) break;
-      if (processChunk(value)) break;
+      if (done) {
+        count(parser.end());
+        break;
+      }
+      if (count(parser.push(value))) break;
     }
   } finally {
     try { await reader.cancel(); } catch { /* already closed */ }
@@ -521,6 +468,7 @@ async function loadSharedStringsSelective(
   entryByPath: Map<string, ZipEntry>,
   path: string,
   needed: Set<number>,
+  maxBytes: number,
   signal: AbortSignal | undefined,
 ): Promise<string[]> {
   const entry = entryByPath.get(path.toLowerCase());
@@ -595,6 +543,12 @@ async function loadSharedStringsSelective(
       buf += value;
       processBuf();
       if (done) break;
+      // One unfinished <si> (e.g. endless <r><t> runs) or tag must not grow without bound.
+      if (siAccum.length + buf.length > maxBytes) {
+        throw new XlsxStreamError(
+          `A single shared string exceeds sharedStringsMaxBytes (${maxBytes}); sharedStrings.xml is malformed`,
+        );
+      }
     }
   } finally {
     try { await reader.cancel(); } catch { /* already closed */ }

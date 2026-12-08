@@ -45,6 +45,15 @@ export function extractSheetNames(workbookXml: string): string[] {
   return parseSheets(workbookXml).map((s) => s.name);
 }
 
+const WORKBOOK_PR_RE = new RegExp(`<${PREFIX}workbookPr\\b([^>]*)/?>`);
+
+/** True when the workbook uses the 1904 date system (`<workbookPr date1904="1"/>`). */
+export function isDate1904(workbookXml: string): boolean {
+  const attrs = WORKBOOK_PR_RE.exec(workbookXml)?.[1];
+  const v = attrs === undefined ? undefined : attrValue(attrs, 'date1904');
+  return v === '1' || v === 'true';
+}
+
 // ─── sharedStrings.xml — global string-deduplication table ──────────────────
 
 const SI_RE = new RegExp(

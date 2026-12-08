@@ -29,6 +29,7 @@
  *     arrived by then).
  */
 
+import { XlsxStreamError } from '../errors.js';
 import { decodeXml } from '../utils/decodeXml.js';
 import { excelSerialToDate } from '../utils/excelDate.js';
 import type { CellValue, Row } from '../types.js';
@@ -39,6 +40,14 @@ export interface RowParserContext {
   dateFormatStyleIds: ReadonlySet<number>;
   /** When true, numeric cells with a date-styled `s=` are returned as `Date`. */
   parseDates: boolean;
+  /** Workbook uses the 1904 date system (serial 0 = 1904-01-01). */
+  date1904?: boolean;
+  /**
+   * Honour `<row r="N">` and report through `lastGaps()` how many row numbers
+   * were skipped before each row (and before the first row). A row without `r`
+   * is previous + 1; a backwards or repeated `r` has no gap.
+   */
+  trackRowGaps?: boolean;
 }
 
 export interface RowParser {
@@ -46,6 +55,11 @@ export interface RowParser {
   push(chunk: string): Row[];
   /** Signal end-of-stream and flush any trailing row. */
   end(): Row[];
+  /**
+   * For each row returned by the last `push()`/`end()`, the number of missing
+   * rows right before it. All zeros unless `ctx.trackRowGaps`.
+   */
+  lastGaps(): readonly number[];
 }
 
 // ─── ASCII codes (kept inline for speed in the hot loop) ─────────────────────
@@ -56,6 +70,19 @@ const CC_QMARK = 0x3f;
 const CC_EXCL = 0x21;
 const CC_DQUOTE = 0x22;
 const CC_SQUOTE = 0x27;
+
+/** Excel's last column is XFD; anything wider is a corrupt or hostile file. */
+const MAX_COL = 16383;
+
+/** Excel's last row; anything larger is a corrupt or hostile file. */
+const MAX_ROW = 1048576;
+
+/**
+ * Cap on the unfinished tail (partial tag, comment, CDATA) and on unclosed
+ * `<v>`/`<t>` text carried between pushes. Only malformed XML, e.g. an
+ * unbalanced attribute quote, gets close.
+ */
+export const MAX_PENDING_LENGTH = 32 * 1024 * 1024;
 
 interface PendingCell {
   col: number;
@@ -117,9 +144,11 @@ function parseAttrs(s: string): Map<string, string> {
  *
  * XLSX never embeds `>` literally inside attribute values (Excel encodes them
  * as `&gt;`), but a strictly conformant parser must still skip quoted regions.
+ *
+ * `inQuote` resumes a previous scan. When no `>` is found, returns
+ * `-1 - quoteState` (always negative) so the caller can resume later.
  */
-function findTagEnd(s: string, start: number): number {
-  let inQuote = 0;
+function findTagEnd(s: string, start: number, inQuote = 0): number {
   for (let i = start; i < s.length; i++) {
     const c = s.charCodeAt(i);
     if (inQuote !== 0) {
@@ -130,11 +159,15 @@ function findTagEnd(s: string, start: number): number {
       return i;
     }
   }
-  return -1;
+  return -1 - inQuote;
 }
 
 export function createRowParser(ctx: RowParserContext): RowParser {
   let pending = '';
+  // How far into `pending` the unfinished construct was already scanned, and
+  // the quote state there, so the next push does not rescan it from the start.
+  let scanPos = 0;
+  let scanQuote = 0;
 
   // Element-state flags — what scope are we currently inside?
   let inRow = false;
@@ -150,6 +183,11 @@ export function createRowParser(ctx: RowParserContext): RowParser {
   // Auto-incrementing column index used when a `<c>` lacks an `r=` attribute
   // (some non-Excel producers omit it).
   let colCursor = 0;
+
+  // Highest row number seen so far and the gap before the open row; only
+  // tracked when `ctx.trackRowGaps`.
+  let lastRowNum = 0;
+  let rowGap = 0;
 
   // Text accumulators — populated only while inV or inT.
   //
@@ -170,6 +208,9 @@ export function createRowParser(ctx: RowParserContext): RowParser {
 
   // Rows completed during the current push() call. Returned and reset.
   let completed: Row[] = [];
+  // Gap before each row in `completed`, index-aligned with it.
+  let completedGaps: number[] = [];
+  let gapsOut: number[] = [];
 
   function startElement(rawName: string, attrs: Map<string, string>): void {
     const name = localName(rawName);
@@ -178,11 +219,25 @@ export function createRowParser(ctx: RowParserContext): RowParser {
         inRow = true;
         rowCells = [];
         colCursor = 0;
+        if (ctx.trackRowGaps) rowGap = gapBefore(attrs.get('r'));
         break;
       case 'c': {
         if (!inRow) return;
+        if (rowCells.length > MAX_COL) {
+          throw new XlsxStreamError(
+            `Row has more than ${MAX_COL + 1} cells (Excel's column count); sheet XML is malformed`,
+          );
+        }
         const ref = attrs.get('r');
         const col = ref !== undefined ? colFromRef(ref) : colCursor;
+        if (col < 0) {
+          throw new XlsxStreamError(`Cell reference "${ref}" has no column letters`);
+        }
+        if (col > MAX_COL) {
+          throw new XlsxStreamError(
+            `Cell reference "${ref ?? `column ${col + 1}`}" is beyond Excel's last column XFD`,
+          );
+        }
         colCursor = col + 1;
         cell = {
           col,
@@ -222,7 +277,11 @@ export function createRowParser(ctx: RowParserContext): RowParser {
     const name = localName(rawName);
     switch (name) {
       case 'row':
-        if (inRow) completed.push(buildRow(rowCells));
+        if (inRow) {
+          completed.push(buildRow(rowCells));
+          completedGaps.push(rowGap);
+        }
+        rowGap = 0;
         inRow = false;
         rowCells = [];
         break;
@@ -242,7 +301,14 @@ export function createRowParser(ctx: RowParserContext): RowParser {
         textOut = '';
         break;
       case 't':
-        if (inT && cell) cell.inlineText += textOut + decodeXml(textRaw);
+        if (inT && cell) {
+          cell.inlineText += textOut + decodeXml(textRaw);
+          if (cell.inlineText.length > MAX_PENDING_LENGTH) {
+            throw new XlsxStreamError(
+              `Inline string text exceeds ${MAX_PENDING_LENGTH} characters; sheet XML is malformed`,
+            );
+          }
+        }
         inT = false;
         textRaw = '';
         textOut = '';
@@ -251,6 +317,19 @@ export function createRowParser(ctx: RowParserContext): RowParser {
         inIs = false;
         break;
     }
+  }
+
+  function gapBefore(ref: string | undefined): number {
+    const parsed = ref !== undefined ? Number.parseInt(ref, 10) : Number.NaN;
+    const rowNum = Number.isFinite(parsed) ? parsed : lastRowNum + 1;
+    if (rowNum > MAX_ROW) {
+      throw new XlsxStreamError(
+        `Row number "${ref ?? rowNum}" is beyond Excel's last row ${MAX_ROW}`,
+      );
+    }
+    const gap = Math.max(0, rowNum - lastRowNum - 1);
+    if (rowNum > lastRowNum) lastRowNum = rowNum;
+    return gap;
   }
 
   function parseStyleIdx(raw: string | undefined): number {
@@ -297,7 +376,8 @@ export function createRowParser(ctx: RowParserContext): RowParser {
           c.styleIdx >= 0 &&
           ctx.dateFormatStyleIds.has(c.styleIdx)
         ) {
-          return excelSerialToDate(num);
+          // 1904 serial + 1462 = 1900 serial for the same day.
+          return excelSerialToDate(ctx.date1904 ? num + 1462 : num);
         }
         return num;
       }
@@ -343,6 +423,14 @@ export function createRowParser(ctx: RowParserContext): RowParser {
     const n = buf.length;
     let i = 0;
     const collecting = (): boolean => inV || inT;
+    // A saved scan position applies only to the construct at buf[0], which is
+    // where the previous push's unfinished construct (now `pending`) starts.
+    const resumePos = scanPos;
+    const resumeQuote = scanQuote;
+    scanPos = 0;
+    scanQuote = 0;
+    const from = (ltIdx: number, min: number): number =>
+      ltIdx === 0 ? Math.max(min, resumePos) : min;
 
     while (i < n) {
       const ltIdx = buf.indexOf('<', i);
@@ -368,9 +456,10 @@ export function createRowParser(ctx: RowParserContext): RowParser {
 
       if (c1 === CC_QMARK) {
         // Processing instruction <? ... ?>
-        const close = buf.indexOf('?>', ltIdx + 2);
+        const close = buf.indexOf('?>', from(ltIdx, ltIdx + 2));
         if (close === -1) {
           i = ltIdx;
+          scanPos = Math.max(0, n - ltIdx - 1);
           break;
         }
         i = close + 2;
@@ -388,9 +477,10 @@ export function createRowParser(ctx: RowParserContext): RowParser {
           buf.charCodeAt(ltIdx + 2) === 0x2d /* - */ &&
           buf.charCodeAt(ltIdx + 3) === 0x2d
         ) {
-          const close = buf.indexOf('-->', ltIdx + 4);
+          const close = buf.indexOf('-->', from(ltIdx, ltIdx + 4));
           if (close === -1) {
             i = ltIdx;
+            scanPos = Math.max(0, n - ltIdx - 2);
             break;
           }
           i = close + 3;
@@ -400,9 +490,10 @@ export function createRowParser(ctx: RowParserContext): RowParser {
           buf.charCodeAt(ltIdx + 2) === 0x5b /* [ */ &&
           buf.startsWith('CDATA[', ltIdx + 3)
         ) {
-          const close = buf.indexOf(']]>', ltIdx + 9);
+          const close = buf.indexOf(']]>', from(ltIdx, ltIdx + 9));
           if (close === -1) {
             i = ltIdx;
+            scanPos = Math.max(0, n - ltIdx - 2);
             break;
           }
           if (collecting()) {
@@ -417,9 +508,15 @@ export function createRowParser(ctx: RowParserContext): RowParser {
           continue;
         }
         // <!DOCTYPE …> or <!ENTITY …> — Excel never emits these. Skip to '>'.
-        const close = findTagEnd(buf, ltIdx + 2);
-        if (close === -1) {
+        const close = findTagEnd(
+          buf,
+          from(ltIdx, ltIdx + 2),
+          ltIdx === 0 ? resumeQuote : 0,
+        );
+        if (close < 0) {
           i = ltIdx;
+          scanPos = n - ltIdx;
+          scanQuote = -1 - close;
           break;
         }
         i = close + 1;
@@ -427,9 +524,15 @@ export function createRowParser(ctx: RowParserContext): RowParser {
       }
 
       // Element tag (start, end, or self-closing).
-      const close = findTagEnd(buf, ltIdx + 1);
-      if (close === -1) {
+      const close = findTagEnd(
+        buf,
+        from(ltIdx, ltIdx + 1),
+        ltIdx === 0 ? resumeQuote : 0,
+      );
+      if (close < 0) {
         i = ltIdx;
+        scanPos = n - ltIdx;
+        scanQuote = -1 - close;
         break;
       }
       dispatchTag(buf.slice(ltIdx + 1, close));
@@ -441,20 +544,36 @@ export function createRowParser(ctx: RowParserContext): RowParser {
 
   function push(chunk: string): Row[] {
     completed = [];
+    completedGaps = [];
     processChunk(pending + chunk);
-    const out = completed;
-    completed = [];
-    return out;
+    if (pending.length > MAX_PENDING_LENGTH) {
+      throw new XlsxStreamError(
+        `Unterminated XML construct exceeds ${MAX_PENDING_LENGTH} characters; sheet XML is malformed`,
+      );
+    }
+    if (textRaw.length + textOut.length > MAX_PENDING_LENGTH) {
+      throw new XlsxStreamError(
+        `Unclosed <v> or <t> text exceeds ${MAX_PENDING_LENGTH} characters; sheet XML is malformed`,
+      );
+    }
+    return takeCompleted();
   }
 
   function end(): Row[] {
     completed = [];
+    completedGaps = [];
     if (pending.length > 0) processChunk(pending);
     pending = '';
+    return takeCompleted();
+  }
+
+  function takeCompleted(): Row[] {
     const out = completed;
+    gapsOut = completedGaps;
     completed = [];
+    completedGaps = [];
     return out;
   }
 
-  return { push, end };
+  return { push, end, lastGaps: () => gapsOut };
 }

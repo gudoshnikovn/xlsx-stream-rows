@@ -12,6 +12,7 @@ import {
   readRows,
   streamRows,
   FormatNotSupportedError,
+  XlsFileTooLargeError,
 } from '../src/index.js';
 import { asFile } from './helpers/buildZip.js';
 import { buildXlsx } from './helpers/buildXlsx.js';
@@ -125,6 +126,22 @@ describe('streamRows / readRows', () => {
     expect(await readRows(asFile(xlsx, 'wb.xlsx'))).toEqual([['Alice', 42]]);
   });
 
+  it('reads cells with a custom slash date format as Date (#11)', async () => {
+    const xlsx = await buildXlsx({
+      stylesXml: `<styleSheet>
+        <numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts>
+        <cellXfs count="1"><xf numFmtId="164" applyNumberFormat="1"/></cellXfs>
+      </styleSheet>`,
+      sheets: [
+        {
+          name: 'A',
+          sheetData: '<sheetData><row r="1"><c r="A1" s="0"><v>44197</v></c></row></sheetData>',
+        },
+      ],
+    });
+    expect(await readRows(asFile(xlsx, 'wb.xlsx'))).toEqual([[new Date(Date.UTC(2021, 0, 1))]]);
+  });
+
   it.each([
     ['macros.xlsm', 'xlsm'],
     ['template.xltx', 'xltx'],
@@ -192,6 +209,13 @@ describe('streamRows / readRows', () => {
     expect(rows).toEqual([['a', 'b'], ['1', '2']]);
   });
 
+  it('csvEncoding wins over a UTF-8 BOM (#6)', async () => {
+    // UTF-8 BOM + "Да,1\n" in windows-1251
+    const bytes = new Uint8Array([0xef, 0xbb, 0xbf, 0xc4, 0xe0, 0x2c, 0x31, 0x0a]);
+    const rows = await readRows(asNamedFile(bytes, 'd.csv'), { csvEncoding: 'windows-1251' });
+    expect(rows).toEqual([['Да', '1']]);
+  });
+
   it('reads .tsv file with tab separator by default', async () => {
     const rows = await readRows(asNamedFile(utf8('a\tb\n1\t2\n'), 'data.tsv'));
     expect(rows).toEqual([['a', 'b'], ['1', '2']]);
@@ -257,9 +281,8 @@ describe('streamRows / readRows', () => {
     expect(rows).toEqual([['a'], ['1']]);
   });
 
-  it('forwards all options through the XLS code path (api.ts:132-136)', async () => {
-    // Exercises the complete XLS option-forwarding block:
-    // maxRows, sheetName, parseDates, xlsMaxBytes, signal — all in one call.
+  it('forwards maxRows, sheetName, parseDates and signal through the XLS code path', async () => {
+    // All four in one call; xlsMaxBytes is not passed here.
     const xls = buildXls([['name'], ['Alice'], ['Bob'], ['Charlie']]);
     const ac = new AbortController(); // never aborted
     const rows = await readRows(asNamedFile(xls, 'book.xls'), {
@@ -269,5 +292,35 @@ describe('streamRows / readRows', () => {
       signal: ac.signal,
     });
     expect(rows).toEqual([['name'], ['Alice']]);
+  });
+
+  it('forwards sheetName, parseDates and maxRows through the XLSX code path', async () => {
+    const xlsx = await buildXlsx({
+      stylesXml: `<styleSheet>
+        <cellXfs count="1"><xf numFmtId="14" applyNumberFormat="1"/></cellXfs>
+      </styleSheet>`,
+      sheets: [
+        { name: 'A', sheetData: '<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>' },
+        {
+          name: 'B',
+          sheetData:
+            '<sheetData><row r="1"><c r="A1" s="0"><v>44197</v></c></row>' +
+            '<row r="2"><c r="A2"><v>2</v></c></row></sheetData>',
+        },
+      ],
+    });
+    const rows = await readRows(asFile(xlsx, 'wb.xlsx'), {
+      sheetName: 'B',
+      parseDates: false,
+      maxRows: 1,
+    });
+    expect(rows).toEqual([[44197]]);
+  });
+
+  it('forwards xlsMaxBytes through the XLS code path', async () => {
+    const xls = buildXls([['a']]);
+    await expect(readRows(asNamedFile(xls, 'book.xls'), { xlsMaxBytes: 10 })).rejects.toThrow(
+      XlsFileTooLargeError,
+    );
   });
 });

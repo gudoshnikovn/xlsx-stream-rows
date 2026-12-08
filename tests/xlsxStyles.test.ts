@@ -106,6 +106,36 @@ describe('parseDateFormatMask', () => {
     expect(parseDateFormatMask(xml).size).toBe(0);
   });
 
+  // formatCode as it appears in the XML attribute (XML-escaped).
+  const maskFor = (formatCode: string) =>
+    parseDateFormatMask(`<styleSheet>
+      <numFmts count="1"><numFmt numFmtId="164" formatCode="${formatCode}"/></numFmts>
+      <cellXfs count="1"><xf numFmtId="164"/></cellXfs>
+    </styleSheet>`);
+
+  it.each([
+    ['0.0\\ \\h'],
+    ['0\\ \\d'],
+    ['#,##0\\ \\m\\s'],
+    ['0\\&quot;\\y'], // escaped quote must not open a quoted literal
+    ['0 &quot;C:\\&quot; 0'], // backslash inside quotes is literal, not an escape
+  ])('ignores backslash-escaped literals: %s', (formatCode) => {
+    expect(maskFor(formatCode).size).toBe(0);
+  });
+
+  it.each([
+    ['dd\\.mm\\.yyyy'],
+    ['dd/mm/yyyy'],
+    ['dd\\/mm\\/yyyy'],
+    ['h\\:mm'],
+    ['yyyy\\-mm\\-dd\\ hh:mm'],
+  ])(
+    'still detects date formats with escaped or slash separators: %s',
+    (formatCode) => {
+      expect(maskFor(formatCode)).toEqual(new Set([0]));
+    },
+  );
+
   it('flags entries with built-in date format IDs 45-47 (Excel built-in date/time formats)', () => {
     const xml = `<styleSheet>
       <cellXfs count="4">

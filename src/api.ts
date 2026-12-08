@@ -17,6 +17,7 @@ import { detectFormat, type SpreadsheetFormat } from './formatDetect.js';
 import { openXlsxWorkbook, streamXlsxRows } from './xlsx/reader.js';
 import { openCsvWorkbook, streamCsvRows } from './csv/reader.js';
 import { openXlsWorkbook, streamXlsRows } from './xls/adapter.js';
+import { checkAbort } from './utils/abort.js';
 import type { Row } from './types.js';
 
 export interface WorkbookInfo {
@@ -40,8 +41,9 @@ export interface ReadOptions {
   /** XLS-only: cap on the file size loaded into memory. Default 50 MiB. */
   xlsMaxBytes?: number;
   /**
-   * CSV/TSV-only: explicit text encoding (e.g. `'windows-1251'`). UTF-8 / UTF-16
-   * BOMs are auto-detected and override this. Default `'utf-8'`.
+   * CSV/TSV-only: explicit text encoding (e.g. `'windows-1251'`). Takes
+   * precedence over a BOM (the BOM bytes are still skipped). When omitted, a
+   * UTF-8 / UTF-16 BOM selects the encoding, else `'utf-8'`.
    */
   csvEncoding?: string;
   /**
@@ -49,6 +51,14 @@ export interface ReadOptions {
    * files, `','` for everything else. Pass any single character to override.
    */
   separator?: string;
+  /**
+   * Yield blank rows (no cells, or every value `null`/`""`) as `[]` instead of
+   * skipping them. XLSX also fills rows the file omits, so the row at index
+   * `i` is spreadsheet row `i + 1` (CSV: line-based record `i + 1`), which
+   * lets validation errors cite real row numbers. Counts toward `maxRows`.
+   * Default `false`: blank rows are skipped in every format.
+   */
+  keepBlankRows?: boolean;
   /** Cancel the read at any point. Aborting before the first row works. */
   signal?: AbortSignal;
 }
@@ -106,41 +116,25 @@ async function* dispatch(
   file: File,
   o: ReadOptions,
 ): AsyncGenerator<Row, void, unknown> {
-  if (o.signal?.aborted) {
-    throw o.signal.reason ?? new DOMException('Aborted', 'AbortError');
-  }
+  checkAbort(o.signal);
   const format = await detectFormat(file);
 
+  // XLSX/XLS option names match ReadOptions; each reader ignores fields it doesn't know.
   let inner: AsyncIterable<Row>;
   switch (format) {
-    case 'xlsx': {
-      const xlsxOpts: Parameters<typeof streamXlsxRows>[1] = {};
-      if (o.maxRows !== undefined) xlsxOpts.maxRows = o.maxRows;
-      if (o.sheetName !== undefined) xlsxOpts.sheetName = o.sheetName;
-      if (o.parseDates !== undefined) xlsxOpts.parseDates = o.parseDates;
-      if (o.sharedStringsMaxBytes !== undefined)
-        xlsxOpts.sharedStringsMaxBytes = o.sharedStringsMaxBytes;
-      if (o.signal !== undefined) xlsxOpts.signal = o.signal;
-      inner = streamXlsxRows(file, xlsxOpts);
+    case 'xlsx':
+      inner = streamXlsxRows(file, o);
       break;
-    }
+    case 'xls':
+      inner = streamXlsRows(file, o);
+      break;
     case 'csv': {
-      const csvOpts: Parameters<typeof streamCsvRows>[1] = {};
-      if (o.maxRows !== undefined) csvOpts.maxRows = o.maxRows;
-      if (o.csvEncoding !== undefined) csvOpts.encoding = o.csvEncoding;
-      if (o.separator !== undefined) csvOpts.separator = o.separator;
-      if (o.signal !== undefined) csvOpts.signal = o.signal;
-      inner = streamCsvRows(file, csvOpts);
-      break;
-    }
-    case 'xls': {
-      const xlsOpts: Parameters<typeof streamXlsRows>[1] = {};
-      if (o.maxRows !== undefined) xlsOpts.maxRows = o.maxRows;
-      if (o.sheetName !== undefined) xlsOpts.sheetName = o.sheetName;
-      if (o.parseDates !== undefined) xlsOpts.parseDates = o.parseDates;
-      if (o.xlsMaxBytes !== undefined) xlsOpts.xlsMaxBytes = o.xlsMaxBytes;
-      if (o.signal !== undefined) xlsOpts.signal = o.signal;
-      inner = streamXlsRows(file, xlsOpts);
+      // Leave `encoding` absent when `csvEncoding` isn't given: undefined means BOM sniffing (#6).
+      const { csvEncoding, ...rest } = o;
+      inner = streamCsvRows(
+        file,
+        csvEncoding === undefined ? rest : { ...rest, encoding: csvEncoding },
+      );
       break;
     }
   }

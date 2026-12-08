@@ -265,7 +265,8 @@ export async function openDecompressedStream(
  * (workbook.xml, .rels, sharedStrings up to a configured cap).
  *
  * Throws `EntryTooLargeError` if `entry.uncompressedSize` exceeds
- * `maxUncompressedBytes`. The check runs *before* any bytes are decompressed.
+ * `maxUncompressedBytes` (checked before decompressing), or if the decoded
+ * text grows past the cap while reading (the CD size can be forged).
  */
 export async function readEntryToString(
   file: Blob,
@@ -290,9 +291,14 @@ export async function readEntryToString(
       const { done, value } = await reader.read();
       if (done) break;
       text += value;
+      // UTF-8: text.length <= decoded byte count, so this never rejects a valid entry.
+      if (text.length > maxUncompressedBytes) {
+        throw new EntryTooLargeError(entry.filename, text.length, maxUncompressedBytes);
+      }
     }
   } finally {
-    reader.releaseLock();
+    // cancel() (not just releaseLock) stops decompression when we bail out early.
+    await reader.cancel().catch(() => {});
   }
   return text;
 }

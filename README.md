@@ -138,17 +138,32 @@ for await (const row of streamRows(file, { sheetName: 'Q3' })) {
 }
 ```
 
-### Date detection (XLSX)
+### Date detection (XLSX and XLS)
 
 XLSX stores dates as numbers styled with a date format. By default, numeric cells whose style references a date `numFmtId` (built-in 14–22, 27–36, 45–47, 50–58, plus custom `<numFmt>` containing date tokens) are returned as `Date`. Disable this if you want raw serial numbers:
 
 ```ts
-const rows = await readRows(file, { parseDates: false }); // 44197 instead of new Date(2021, 0, 1)
+const rows = await readRows(file, { parseDates: false }); // 44197 instead of new Date(Date.UTC(2021, 0, 1))
 ```
+
+#### Dates are UTC
+
+Excel stores dates without a timezone. Every `Date` returned for an XLSX or XLS file is a UTC instant whose UTC fields hold the value shown in Excel. Read it with `getUTC*()` / `toISOString()`, or format it with `{ timeZone: 'UTC' }` in `toLocaleString` / `Intl.DateTimeFormat`. Local getters (`getHours()`, `toLocaleTimeString()` without `timeZone`) shift the value by your zone's offset: `2021-01-01T00:00Z` reads as 03:00 in Moscow.
+
+Time-only cells (e.g. `07:15`) come back on 1899-12-31 (1904-01-01 in workbooks that use the 1904 date system), with the time of day in the UTC fields. For 1899, local getters apply historical local mean time offsets (Europe/Paris shows 07:24:21), so always use the UTC fields:
+
+```ts
+const t = rows[0][0] as Date;    // cell shows 07:15 → 1899-12-31T07:15:00.000Z
+t.toISOString().slice(11, 16);   // "07:15"
+t.getUTCHours();                 // 7
+t.toLocaleTimeString('en-GB', { timeZone: 'UTC', hour: '2-digit', minute: '2-digit' }); // "07:15"
+```
+
+XLS dates are detected from each cell's number format by SheetJS and converted the same way, so they are UTC too.
 
 ### CSV with non-UTF encoding
 
-UTF-8, UTF-16 LE, and UTF-16 BE BOMs are auto-detected. For other encodings (e.g. Windows-1251 / cp1251), pass `csvEncoding`:
+UTF-8, UTF-16 LE, and UTF-16 BE BOMs are auto-detected. For other encodings (e.g. Windows-1251 / cp1251), pass `csvEncoding`. An explicit `csvEncoding` takes precedence over a BOM; the BOM bytes are still skipped:
 
 ```ts
 const rows = await readRows(file, { csvEncoding: 'windows-1251' });
@@ -169,7 +184,7 @@ const rows = await readRows(file, { csvEncoding: 'windows-1251' });
 
 **OOXML variants** (`.xlsm`, `.xltx`, `.xltm`) share the same ZIP + OPC structure as `.xlsx` — the streaming parser handles them identically.
 
-**Encoding** (CSV/TSV): UTF-8 by default. UTF-8 BOM, UTF-16 LE BOM, and UTF-16 BE BOM are auto-detected. Any other encoding (e.g. `'windows-1251'`) can be passed via the `csvEncoding` option — any label recognised by the [WHATWG Encoding Standard](https://encoding.spec.whatwg.org/#names-and-labels) is accepted.
+**Encoding** (CSV/TSV): UTF-8 by default. UTF-8 BOM, UTF-16 LE BOM, and UTF-16 BE BOM are auto-detected when `csvEncoding` is not passed. Any encoding (e.g. `'windows-1251'`) can be passed via the `csvEncoding` option and wins over a BOM — any label recognised by the [WHATWG Encoding Standard](https://encoding.spec.whatwg.org/#names-and-labels) is accepted.
 
 **Custom separator** (CSV/TSV): pass `separator` to override the default (`,` for `.csv`, `\t` for `.tsv`):
 ```ts
@@ -210,10 +225,16 @@ interface ReadOptions {
   sharedStringsMaxBytes?: number;
   /** XLS only: cap on the file size loaded into memory. Default 50 MiB. */
   xlsMaxBytes?: number;
-  /** CSV/TSV only: text encoding. UTF-8/16 BOMs are auto-detected. Default 'utf-8'. */
+  /** CSV/TSV only: text encoding; wins over a BOM. Default: BOM-detected, else 'utf-8'. */
   csvEncoding?: string;
   /** CSV/TSV only: field separator. Default ',' for .csv, '\t' for .tsv. */
   separator?: string;
+  /**
+   * Yield blank rows (no cells, or all values null/"") as [] instead of skipping them,
+   * so row i is spreadsheet row i + 1 (CSV: line i + 1) — handy for citing row numbers
+   * in validation errors. Counts toward maxRows. Default false: skipped in every format.
+   */
+  keepBlankRows?: boolean;
   /** Cancel the read at any point — including before the first row is yielded. */
   signal?: AbortSignal;
 }

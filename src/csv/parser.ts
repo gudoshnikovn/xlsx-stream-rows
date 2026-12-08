@@ -28,6 +28,8 @@
  *     the field's value.
  */
 
+import { XlsxStreamError } from '../errors.js';
+
 export interface CsvParser {
   /** Feed a chunk of decoded text. Returns rows completed during this push. */
   push(chunk: string): string[][];
@@ -45,6 +47,12 @@ const enum State {
   /** Just consumed a `"` while in `Quoted`; awaiting follow-up. */
   AfterQuote = 3,
 }
+
+/**
+ * Cap on the unfinished field carried between pushes. Only malformed input,
+ * e.g. an unterminated quote, gets close.
+ */
+export const MAX_FIELD_LENGTH = 32 * 1024 * 1024;
 
 const CC_QUOTE = 0x22;
 const CC_CR = 0x0d;
@@ -188,6 +196,11 @@ export function createCsvParser(separator = ','): CsvParser {
   function push(chunk: string): string[][] {
     completed = [];
     if (chunk.length > 0) processChunk(chunk);
+    if (field.length > MAX_FIELD_LENGTH) {
+      throw new XlsxStreamError(
+        `CSV field exceeds ${MAX_FIELD_LENGTH} characters; the file is malformed (unterminated quote?)`,
+      );
+    }
     const out = completed;
     completed = [];
     return out;

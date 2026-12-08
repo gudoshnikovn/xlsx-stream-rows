@@ -42,7 +42,7 @@ jobs:
 
   browser:
     name: Browser (${{ matrix.browser }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Playwright 1.59 does not support ubuntu-latest (26.04) yet
     strategy:
       fail-fast: false
       matrix:

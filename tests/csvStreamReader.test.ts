@@ -10,6 +10,13 @@ function csvFile(content: string | Uint8Array, name = 'data.csv'): File {
   return new File([bytes.slice().buffer], name);
 }
 
+/** windows-1251 encoder for ASCII + basic Cyrillic (А–я). */
+const cp1251 = (s: string): number[] =>
+  [...s].map((c) => {
+    const code = c.charCodeAt(0);
+    return code >= 0x410 && code <= 0x44f ? code - 0x410 + 0xc0 : code;
+  });
+
 async function collect<T>(iter: AsyncIterable<T>): Promise<T[]> {
   const out: T[] = [];
   for await (const x of iter) out.push(x);
@@ -109,6 +116,42 @@ describe('streamCsvRows', () => {
       streamCsvRows(csvFile('a,b\n1,2\n'), { encoding: 'utf-8' }),
     );
     expect(rows).toEqual([['a', 'b'], ['1', '2']]);
+  });
+
+  // ─── explicit encoding vs BOM (#6) ───────────────────────────────────────────
+
+  // UTF-8 BOM followed by windows-1251 content (legacy export).
+  const cp1251WithUtf8Bom = new Uint8Array([
+    0xef, 0xbb, 0xbf,
+    ...cp1251('Имя,Город\nИван,Москва\n'),
+  ]);
+
+  it('explicit encoding wins over a UTF-8 BOM and the BOM is skipped', async () => {
+    const rows = await collect(
+      streamCsvRows(csvFile(cp1251WithUtf8Bom), { encoding: 'windows-1251' }),
+    );
+    expect(rows).toEqual([['Имя', 'Город'], ['Иван', 'Москва']]);
+  });
+
+  it('without explicit encoding the UTF-8 BOM still selects utf-8', async () => {
+    const rows = await collect(streamCsvRows(csvFile(cp1251WithUtf8Bom)));
+    expect(rows[0]?.[0]).toBe('\ufffd\ufffd\ufffd');
+  });
+
+  it('explicit encoding skips a UTF-16 LE BOM', async () => {
+    const bytes = new Uint8Array([0xff, 0xfe, ...cp1251('Да,b\n')]);
+    const rows = await collect(streamCsvRows(csvFile(bytes), { encoding: 'windows-1251' }));
+    expect(rows).toEqual([['Да', 'b']]);
+  });
+
+  it('explicit utf-8 on a UTF-8 BOM file strips the BOM exactly once', async () => {
+    const bytes = new Uint8Array([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, ...utf8('a,b\n')]);
+    const rows = await collect(streamCsvRows(csvFile(bytes), { encoding: 'utf-8' }));
+    expect(rows).toEqual([['\ufeffa', 'b']]);
+    const single = new Uint8Array([0xef, 0xbb, 0xbf, ...utf8('a,b\n')]);
+    expect(await collect(streamCsvRows(csvFile(single), { encoding: 'utf-8' }))).toEqual([
+      ['a', 'b'],
+    ]);
   });
 
   // ─── parser.end() flush path (csv/reader.ts:122-124) ─────────────────────────

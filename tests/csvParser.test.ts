@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { createCsvParser } from '../src/csv/parser.js';
+import { MAX_FIELD_LENGTH, createCsvParser } from '../src/csv/parser.js';
+import { XlsxStreamError } from '../src/errors.js';
 
 function parseAll(input: string): string[][] {
   const p = createCsvParser();
@@ -143,5 +144,26 @@ describe('createCsvParser — custom separator', () => {
 
   it('handles quoted fields with custom separator', () => {
     expect(parseWith('\t', '"hello\tworld"\tbye')).toEqual([['hello\tworld', 'bye']]);
+  });
+});
+
+describe('createCsvParser — field size cap', () => {
+  it('throws XlsxStreamError when an unterminated quote swallows the rest of the file', () => {
+    const p = createCsvParser();
+    expect(p.push('id,name\n1,"Bob')).toEqual([['id', 'name']]);
+    const chunk = 'x'.repeat(1 << 20);
+    expect(() => {
+      for (let i = 0; i <= MAX_FIELD_LENGTH / chunk.length; i++) p.push(chunk);
+    }).toThrow(XlsxStreamError);
+  });
+
+  it('throws when an unquoted field exceeds the cap', () => {
+    expect(() => parseAll('x'.repeat(MAX_FIELD_LENGTH + 1))).toThrow(/exceeds/);
+  });
+
+  it('accepts a field of exactly the cap and a chunk larger than the cap', () => {
+    const big = 'x'.repeat(MAX_FIELD_LENGTH);
+    expect(parseAll(`"${big}"`)[0]?.[0]).toHaveLength(MAX_FIELD_LENGTH);
+    expect(parseAll(`a\n${big.slice(1)},b\n`)).toHaveLength(2);
   });
 });

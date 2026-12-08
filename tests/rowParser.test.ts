@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { createRowParser, type RowParserContext } from '../src/xlsx/rowParser.js';
+import { XlsxStreamError } from '../src/errors.js';
+import {
+  MAX_PENDING_LENGTH,
+  createRowParser,
+  type RowParserContext,
+} from '../src/xlsx/rowParser.js';
 import type { Row } from '../src/types.js';
 
 const ctx = (overrides: Partial<RowParserContext> = {}): RowParserContext => ({
@@ -292,5 +297,118 @@ describe('createRowParser — single-chunk parsing', () => {
       <c r="A1" t="n"></c>
     </row></sheetData>`;
     expect(parseAll(xml)).toEqual([[null]]);
+  });
+
+  it('accepts the last Excel column XFD', () => {
+    const xml = `<sheetData><row r="1"><c r="XFD1"><v>1</v></c></row></sheetData>`;
+    const rows = parseAll(xml);
+    expect(rows[0]).toHaveLength(16384);
+    expect(rows[0]?.[16383]).toBe(1);
+  });
+
+  it('throws XlsxStreamError for a column reference beyond XFD', () => {
+    for (const ref of ['XFE1', 'ZZZZZ1', 'ZZZZZZZZZ1']) {
+      const xml = `<sheetData><row r="1"><c r="${ref}"><v>1</v></c></row></sheetData>`;
+      expect(() => parseAll(xml)).toThrow(XlsxStreamError);
+      expect(() => parseAll(xml)).toThrow(`"${ref}"`);
+    }
+  });
+
+  it('throws XlsxStreamError for a cell reference without column letters', () => {
+    for (const ref of ['1', '']) {
+      const xml = `<sheetData><row r="1"><c r="${ref}"><v>5</v></c></row></sheetData>`;
+      expect(() => parseAll(xml)).toThrow(XlsxStreamError);
+      expect(() => parseAll(xml)).toThrow(`Cell reference "${ref}" has no column letters`);
+    }
+  });
+
+  it('places cells without an r attribute by the running column counter', () => {
+    const xml = `<sheetData><row r="1"><c><v>5</v></c><c><v>6</v></c></row></sheetData>`;
+    expect(parseAll(xml)).toEqual([[5, 6]]);
+  });
+});
+
+describe('createRowParser — pending buffer cap', () => {
+  it('throws XlsxStreamError when an unbalanced attribute quote hides the closing ">"', () => {
+    const p = createRowParser(ctx());
+    expect(p.push('<sheetData><row r="1"><c r="A1></c></row>')).toEqual([]);
+    expect(() => p.push('x'.repeat(MAX_PENDING_LENGTH))).toThrow(XlsxStreamError);
+  });
+
+  it('accepts a single valid push larger than the cap', () => {
+    const big = 'x'.repeat(MAX_PENDING_LENGTH + 1);
+    const xml = `<sheetData><row r="1"><c r="A1" t="str"><v>${big}</v></c></row></sheetData>`;
+    const p = createRowParser(ctx());
+    expect(p.push(xml)[0]?.[0]).toHaveLength(big.length);
+  });
+});
+
+describe('createRowParser — cell count and inline text caps (#12)', () => {
+  it('throws XlsxStreamError when a row repeats a cell past 16 384 cells', () => {
+    const xml = `<sheetData><row r="1">${'<c r="A1"><v>1</v></c>'.repeat(16385)}</row></sheetData>`;
+    expect(() => parseAll(xml)).toThrow('Row has more than 16384 cells');
+  });
+
+  it('accepts a row of exactly 16 384 cells', () => {
+    const xml = `<sheetData><row r="1">${'<c r="A1"><v>1</v></c>'.repeat(16384)}</row></sheetData>`;
+    expect(parseAll(xml)).toEqual([[1]]);
+  });
+
+  it('throws XlsxStreamError when <t> runs of one cell exceed the text cap', () => {
+    const half = `<t>${'x'.repeat(MAX_PENDING_LENGTH / 2 + 1)}</t>`;
+    const p = createRowParser(ctx());
+    p.push('<sheetData><row r="1"><c r="A1" t="inlineStr"><is>');
+    p.push(half);
+    expect(() => p.push(half)).toThrow(XlsxStreamError);
+  });
+});
+
+describe('createRowParser — resumable scan and text cap', () => {
+  it('throws XlsxStreamError on an unclosed <v> whose text exceeds the cap', () => {
+    const p = createRowParser(ctx());
+    p.push('<sheetData><row r="1"><c r="A1" t="str"><v>');
+    expect(() => p.push('x'.repeat(MAX_PENDING_LENGTH + 1))).toThrow(XlsxStreamError);
+  });
+
+  it('matches a single-chunk parse when quoted ">" tags are fed in tiny pushes', () => {
+    const xml =
+      `<sheetData><!-- a > b --><row r="1" x='a>"b'>` +
+      `<c r="A1" t="str" y="1>2'3"><v>x<![CDATA[<>]]>y</v></c>` +
+      `<c r="B1"><v>7</v></c></row><?pi a > b ?>` +
+      `<row r="2"><c r="A2" t="inlineStr" z='>'><is><t>hi</t></is></c></row></sheetData>`;
+    const expected = parseAll(xml);
+    expect(expected).toEqual([['x<>y', 7], ['hi']]);
+    for (const size of [1, 2, 3, 5, 7]) {
+      const p = createRowParser(ctx());
+      const rows: Row[] = [];
+      for (let i = 0; i < xml.length; i += size) rows.push(...p.push(xml.slice(i, i + size)));
+      rows.push(...p.end());
+      expect(rows).toEqual(expected);
+    }
+  });
+});
+
+describe('createRowParser — 1904 date system', () => {
+  const dateCell = (v: string): string =>
+    `<sheetData><row r="1"><c r="A1" s="1"><v>${v}</v></c></row></sheetData>`;
+  const c1904 = ctx({ dateFormatStyleIds: new Set([1]), date1904: true });
+
+  it('maps 1904-serial 0 to 1904-01-01 UTC', () => {
+    expect((parseAll(dateCell('0'), c1904)[0]?.[0] as Date).getTime()).toBe(
+      Date.UTC(1904, 0, 1),
+    );
+  });
+
+  it('maps 1904-serial 42735.5 to 2021-01-01T12:00Z', () => {
+    expect((parseAll(dateCell('42735.5'), c1904)[0]?.[0] as Date).getTime()).toBe(
+      Date.UTC(2021, 0, 1, 12),
+    );
+  });
+
+  it('keeps the 1900 system when date1904 is unset', () => {
+    const c = ctx({ dateFormatStyleIds: new Set([1]) });
+    expect((parseAll(dateCell('44197'), c)[0]?.[0] as Date).getTime()).toBe(
+      Date.UTC(2021, 0, 1),
+    );
   });
 });

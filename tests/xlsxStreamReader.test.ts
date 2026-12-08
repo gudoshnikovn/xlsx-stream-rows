@@ -198,6 +198,39 @@ describe('streamXlsxRows — date detection via styles.xml', () => {
   });
 });
 
+describe('streamXlsxRows — 1904 date system', () => {
+  const stylesXml = `<styleSheet><cellXfs count="1"><xf numFmtId="14"/></cellXfs></styleSheet>`;
+  const sheets = (prefix = '') => [
+    {
+      name: 'A',
+      sheetData: `<${prefix}sheetData><${prefix}row r="1"><${prefix}c r="A1" s="0"><${prefix}v>42735</${prefix}v></${prefix}c></${prefix}row></${prefix}sheetData>`,
+    },
+  ];
+
+  it('honours <workbookPr date1904="1"/>', async () => {
+    const xlsx = await buildXlsx({ date1904: true, stylesXml, sheets: sheets() });
+    const rows = await collect(streamXlsxRows(asFile(xlsx)));
+    expect((rows[0]?.[0] as Date).getTime()).toBe(Date.UTC(2021, 0, 1));
+  });
+
+  it('honours a namespace-prefixed <x:workbookPr>', async () => {
+    const xlsx = await buildXlsx({
+      ssPrefix: 'x',
+      date1904: true,
+      stylesXml,
+      sheets: sheets('x:'),
+    });
+    const rows = await collect(streamXlsxRows(asFile(xlsx)));
+    expect((rows[0]?.[0] as Date).getTime()).toBe(Date.UTC(2021, 0, 1));
+  });
+
+  it('leaves serials unshifted without the flag', async () => {
+    const xlsx = await buildXlsx({ stylesXml, sheets: sheets() });
+    const rows = await collect(streamXlsxRows(asFile(xlsx)));
+    expect((rows[0]?.[0] as Date).getTime()).toBe(Date.UTC(2016, 11, 31));
+  });
+});
+
 describe('streamXlsxRows — bounded reads and cancellation', () => {
   function manyRowsSheet(n: number): string {
     let body = '<sheetData>';
@@ -283,6 +316,16 @@ describe('streamXlsxRows — lazy sharedStrings with maxRows', () => {
     });
     const rows = await collect(streamXlsxRows(asFile(xlsx), { maxRows: 3 }));
     expect(rows).toEqual([['item-0'], ['item-1'], ['item-2']]);
+  });
+
+  it('throws XlsxStreamError when one <si> outgrows sharedStringsMaxBytes (#12)', async () => {
+    const xlsx = await buildXlsx({
+      rawSharedStringsXml: `<sst><si>${'<r><t>abcdefgh</t></r>'.repeat(100)}`, // never closed
+      sheets: [{ name: 'S', sheetData: sharedStringSheet(1) }],
+    });
+    await expect(
+      collect(streamXlsxRows(asFile(xlsx), { maxRows: 1, sharedStringsMaxBytes: 500, keepBlankRows: true })),
+    ).rejects.toThrow('A single shared string exceeds sharedStringsMaxBytes (500)');
   });
 
   it('resolves sparse shared-string indices when using maxRows', async () => {
