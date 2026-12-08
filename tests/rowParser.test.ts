@@ -329,3 +329,28 @@ describe('createRowParser — pending buffer cap', () => {
     expect(p.push(xml)[0]?.[0]).toHaveLength(big.length);
   });
 });
+
+describe('createRowParser — resumable scan and text cap', () => {
+  it('throws XlsxStreamError on an unclosed <v> whose text exceeds the cap', () => {
+    const p = createRowParser(ctx());
+    p.push('<sheetData><row r="1"><c r="A1" t="str"><v>');
+    expect(() => p.push('x'.repeat(MAX_PENDING_LENGTH + 1))).toThrow(XlsxStreamError);
+  });
+
+  it('matches a single-chunk parse when quoted ">" tags are fed in tiny pushes', () => {
+    const xml =
+      `<sheetData><!-- a > b --><row r="1" x='a>"b'>` +
+      `<c r="A1" t="str" y="1>2'3"><v>x<![CDATA[<>]]>y</v></c>` +
+      `<c r="B1"><v>7</v></c></row><?pi a > b ?>` +
+      `<row r="2"><c r="A2" t="inlineStr" z='>'><is><t>hi</t></is></c></row></sheetData>`;
+    const expected = parseAll(xml);
+    expect(expected).toEqual([['x<>y', 7], ['hi']]);
+    for (const size of [1, 2, 3, 5, 7]) {
+      const p = createRowParser(ctx());
+      const rows: Row[] = [];
+      for (let i = 0; i < xml.length; i += size) rows.push(...p.push(xml.slice(i, i + size)));
+      rows.push(...p.end());
+      expect(rows).toEqual(expected);
+    }
+  });
+});
