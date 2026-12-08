@@ -143,8 +143,23 @@ for await (const row of streamRows(file, { sheetName: 'Q3' })) {
 XLSX stores dates as numbers styled with a date format. By default, numeric cells whose style references a date `numFmtId` (built-in 14–22, 27–36, 45–47, 50–58, plus custom `<numFmt>` containing date tokens) are returned as `Date`. Disable this if you want raw serial numbers:
 
 ```ts
-const rows = await readRows(file, { parseDates: false }); // 44197 instead of new Date(2021, 0, 1)
+const rows = await readRows(file, { parseDates: false }); // 44197 instead of new Date(Date.UTC(2021, 0, 1))
 ```
+
+#### Dates are UTC
+
+Excel stores dates without a timezone. Every `Date` returned for an XLSX file is a UTC instant whose UTC fields hold the value shown in Excel. Read it with `getUTC*()` / `toISOString()`, or format it with `{ timeZone: 'UTC' }` in `toLocaleString` / `Intl.DateTimeFormat`. Local getters (`getHours()`, `toLocaleTimeString()` without `timeZone`) shift the value by your zone's offset: `2021-01-01T00:00Z` reads as 03:00 in Moscow.
+
+Time-only cells (e.g. `07:15`) come back on 1899-12-31 (1904-01-01 in workbooks that use the 1904 date system), with the time of day in the UTC fields. For 1899, local getters apply historical local mean time offsets (Europe/Paris shows 07:24:21), so always use the UTC fields:
+
+```ts
+const t = rows[0][0] as Date;    // cell shows 07:15 → 1899-12-31T07:15:00.000Z
+t.toISOString().slice(11, 16);   // "07:15"
+t.getUTCHours();                 // 7
+t.toLocaleTimeString('en-GB', { timeZone: 'UTC', hour: '2-digit', minute: '2-digit' }); // "07:15"
+```
+
+XLS is different: dates there come from SheetJS, which builds them in the local timezone, so read them with local getters (`getHours()`, `toLocaleString()`).
 
 ### CSV with non-UTF encoding
 

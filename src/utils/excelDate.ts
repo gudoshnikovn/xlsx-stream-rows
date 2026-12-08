@@ -12,7 +12,8 @@
  * The fractional part is interpreted as time-of-day (0.5 = 12:00, etc.).
  *
  * Returned `Date` is UTC-based — Excel serials carry no timezone, so we use
- * UTC throughout to keep the result stable across machines.
+ * UTC throughout to keep the result stable across machines. Read it with
+ * `getUTC*()` / `toISOString()`, not local getters (README: "Dates are UTC").
  */
 
 const EPOCH_MS = Date.UTC(1900, 0, 1); // 1900-01-01 00:00:00 UTC
