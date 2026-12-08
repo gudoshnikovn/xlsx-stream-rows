@@ -56,6 +56,8 @@ export interface BuildXlsxOptions {
   ssPrefix?: string;
   /** Compress entries with deflate (8) instead of stored (0). */
   deflate?: boolean;
+  /** Emit `<workbookPr date1904="1"/>` (the 1904 date system). */
+  date1904?: boolean;
 }
 
 function xmlEscape(s: string): string {
@@ -162,6 +164,7 @@ export async function buildXlsx(opts: BuildXlsxOptions): Promise<Uint8Array> {
   // ─── workbook.xml ─────────────────────────────────────────────────────────
   const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <${prefix}workbook ${xmlnsAttr} xmlns:r="${relNs}">
+  ${opts.date1904 ? `<${prefix}workbookPr date1904="1"/>` : ''}
   <${prefix}sheets>
     ${sheetMeta
       .map(

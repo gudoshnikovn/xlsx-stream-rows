@@ -38,7 +38,12 @@ import {
   resolvePackagePaths,
   resolveWorkbookPath,
 } from '../zip/opcResolver.js';
-import { parseSharedStrings, parseSingleSharedString, parseSheets } from './xmlParser.js';
+import {
+  isDate1904,
+  parseSharedStrings,
+  parseSingleSharedString,
+  parseSheets,
+} from './xmlParser.js';
 import { parseDateFormatMask } from './styles.js';
 import { createRowParser } from './rowParser.js';
 import { checkAbort, abortable } from '../utils/abort.js';
@@ -206,7 +211,7 @@ async function* streamXlsxRowsImpl(
   const { signal } = opts;
   checkAbort(signal);
 
-  const { paths, entryByPath, sheetEntryByName, sheetNames } = await resolvePackage(
+  const { paths, workbookXml, entryByPath, sheetEntryByName, sheetNames } = await resolvePackage(
     file,
     signal,
   );
@@ -272,6 +277,7 @@ async function* streamXlsxRowsImpl(
     sharedStrings,
     dateFormatStyleIds,
     parseDates: opts.parseDates,
+    date1904: isDate1904(workbookXml),
   });
 
   let yielded = 0;

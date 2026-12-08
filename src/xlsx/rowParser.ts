@@ -40,6 +40,8 @@ export interface RowParserContext {
   dateFormatStyleIds: ReadonlySet<number>;
   /** When true, numeric cells with a date-styled `s=` are returned as `Date`. */
   parseDates: boolean;
+  /** Workbook uses the 1904 date system (serial 0 = 1904-01-01). */
+  date1904?: boolean;
 }
 
 export interface RowParser {
@@ -319,7 +321,8 @@ export function createRowParser(ctx: RowParserContext): RowParser {
           c.styleIdx >= 0 &&
           ctx.dateFormatStyleIds.has(c.styleIdx)
         ) {
-          return excelSerialToDate(num);
+          // 1904 serial + 1462 = 1900 serial for the same day.
+          return excelSerialToDate(ctx.date1904 ? num + 1462 : num);
         }
         return num;
       }

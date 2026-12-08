@@ -354,3 +354,28 @@ describe('createRowParser — resumable scan and text cap', () => {
     }
   });
 });
+
+describe('createRowParser — 1904 date system', () => {
+  const dateCell = (v: string): string =>
+    `<sheetData><row r="1"><c r="A1" s="1"><v>${v}</v></c></row></sheetData>`;
+  const c1904 = ctx({ dateFormatStyleIds: new Set([1]), date1904: true });
+
+  it('maps 1904-serial 0 to 1904-01-01 UTC', () => {
+    expect((parseAll(dateCell('0'), c1904)[0]?.[0] as Date).getTime()).toBe(
+      Date.UTC(1904, 0, 1),
+    );
+  });
+
+  it('maps 1904-serial 42735.5 to 2021-01-01T12:00Z', () => {
+    expect((parseAll(dateCell('42735.5'), c1904)[0]?.[0] as Date).getTime()).toBe(
+      Date.UTC(2021, 0, 1, 12),
+    );
+  });
+
+  it('keeps the 1900 system when date1904 is unset', () => {
+    const c = ctx({ dateFormatStyleIds: new Set([1]) });
+    expect((parseAll(dateCell('44197'), c)[0]?.[0] as Date).getTime()).toBe(
+      Date.UTC(2021, 0, 1),
+    );
+  });
+});
