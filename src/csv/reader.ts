@@ -9,6 +9,7 @@
 
 import { createCsvParser } from './parser.js';
 import { checkAbort, abortable } from '../utils/abort.js';
+import { applyKeepBlankRows } from '../utils/blankRow.js';
 import type { Row } from '../types.js';
 
 export interface CsvStreamOptions {
@@ -24,6 +25,8 @@ export interface CsvStreamOptions {
    * for everything else. Pass any single character to override.
    */
   separator?: string;
+  /** Yield blank lines as `[]` instead of skipping them. Default `false`. */
+  keepBlankRows?: boolean;
   signal?: AbortSignal;
 }
 
@@ -37,6 +40,7 @@ interface ResolvedCsvOptions {
   maxRows: number;
   encoding: string;
   separator: string | undefined;
+  keepBlankRows: boolean;
   signal: AbortSignal | undefined;
 }
 
@@ -45,6 +49,7 @@ function resolveOptions(o: CsvStreamOptions | undefined): ResolvedCsvOptions {
     maxRows: o?.maxRows ?? Number.POSITIVE_INFINITY,
     encoding: o?.encoding ?? 'utf-8',
     separator: o?.separator,
+    keepBlankRows: o?.keepBlankRows ?? false,
     signal: o?.signal,
   };
 }
@@ -132,16 +137,20 @@ async function* streamCsvRowsImpl(
       checkAbort(signal);
       const { done, value } = await abortable(reader.read(), signal);
       if (done) {
-        for (const row of parser.end()) {
-          yield row as Row;
+        for (const parsed of parser.end()) {
+          const row = applyKeepBlankRows(parsed, opts.keepBlankRows);
+          if (row === undefined) continue;
+          yield row;
           yielded++;
           if (yielded >= opts.maxRows) return;
           checkAbort(signal);
         }
         return;
       }
-      for (const row of parser.push(value)) {
-        yield row as Row;
+      for (const parsed of parser.push(value)) {
+        const row = applyKeepBlankRows(parsed, opts.keepBlankRows);
+        if (row === undefined) continue;
+        yield row;
         yielded++;
         if (yielded >= opts.maxRows) return;
         checkAbort(signal);

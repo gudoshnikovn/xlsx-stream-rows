@@ -42,6 +42,12 @@ export interface RowParserContext {
   parseDates: boolean;
   /** Workbook uses the 1904 date system (serial 0 = 1904-01-01). */
   date1904?: boolean;
+  /**
+   * Honour `<row r="N">`: emit `[]` for each row number skipped since the
+   * previous row (and before the first), so output index `i` is row `i + 1`.
+   * A row without `r` is previous + 1; a backwards or repeated `r` fills nothing.
+   */
+  fillRowGaps?: boolean;
 }
 
 export interface RowParser {
@@ -62,6 +68,9 @@ const CC_SQUOTE = 0x27;
 
 /** Excel's last column is XFD; anything wider is a corrupt or hostile file. */
 const MAX_COL = 16383;
+
+/** Excel's last row; a larger `r` would make gap filling emit millions of rows. */
+const MAX_ROW = 1048576;
 
 /**
  * Cap on the unfinished tail (partial tag, comment, CDATA) and on unclosed
@@ -170,6 +179,9 @@ export function createRowParser(ctx: RowParserContext): RowParser {
   // (some non-Excel producers omit it).
   let colCursor = 0;
 
+  // Highest row number seen so far; only tracked when `ctx.fillRowGaps`.
+  let lastRowNum = 0;
+
   // Text accumulators — populated only while inV or inT.
   //
   // We keep raw (undecoded) text in `textRaw` and only run `decodeXml` on it
@@ -197,6 +209,7 @@ export function createRowParser(ctx: RowParserContext): RowParser {
         inRow = true;
         rowCells = [];
         colCursor = 0;
+        if (ctx.fillRowGaps) fillGapBefore(attrs.get('r'));
         break;
       case 'c': {
         if (!inRow) return;
@@ -278,6 +291,20 @@ export function createRowParser(ctx: RowParserContext): RowParser {
         inIs = false;
         break;
     }
+  }
+
+  function fillGapBefore(ref: string | undefined): void {
+    const parsed = ref !== undefined ? Number.parseInt(ref, 10) : Number.NaN;
+    const rowNum = Number.isFinite(parsed) ? parsed : lastRowNum + 1;
+    if (rowNum > MAX_ROW) {
+      throw new XlsxStreamError(
+        `Row number "${ref ?? rowNum}" is beyond Excel's last row ${MAX_ROW}`,
+      );
+    }
+    // shortcut: a large gap is materialised in one push (≤ 1M empty arrays),
+    // make it lazy if sparse sheets with keepBlankRows show up in profiles.
+    for (let n = lastRowNum + 1; n < rowNum; n++) completed.push([]);
+    if (rowNum > lastRowNum) lastRowNum = rowNum;
   }
 
   function parseStyleIdx(raw: string | undefined): number {

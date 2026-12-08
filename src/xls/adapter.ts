@@ -21,6 +21,7 @@ import {
   SheetNotFoundError,
 } from '../errors.js';
 import type { CellValue, Row } from '../types.js';
+import { applyKeepBlankRows } from '../utils/blankRow.js';
 
 export interface XlsStreamOptions {
   maxRows?: number;
@@ -28,6 +29,11 @@ export interface XlsStreamOptions {
   /** Hard cap on file size. Default 50 MiB. Set Infinity to disable. */
   xlsMaxBytes?: number;
   parseDates?: boolean;
+  /**
+   * Yield blank rows as `[]`, including those above the sheet's used range,
+   * so the row at index `i` is spreadsheet row `i + 1`. Default `false`.
+   */
+  keepBlankRows?: boolean;
   signal?: AbortSignal;
 }
 
@@ -52,6 +58,7 @@ interface ResolvedXlsOptions {
   sheetName: string | undefined;
   xlsMaxBytes: number;
   parseDates: boolean;
+  keepBlankRows: boolean;
   signal: AbortSignal | undefined;
 }
 
@@ -61,6 +68,7 @@ function resolveOptions(o: XlsStreamOptions | undefined): ResolvedXlsOptions {
     sheetName: o?.sheetName,
     xlsMaxBytes: o?.xlsMaxBytes ?? DEFAULT_XLS_MAX,
     parseDates: o?.parseDates ?? true,
+    keepBlankRows: o?.keepBlankRows ?? false,
     signal: o?.signal,
   };
 }
@@ -78,6 +86,7 @@ interface XlsxModule {
       sheet: XlsxSheet,
       opts?: { header?: 1; raw?: boolean; defval?: unknown; blankrows?: boolean },
     ) => unknown[][];
+    decode_range: (ref: string) => { s: { r: number; c: number } };
   };
 }
 
@@ -153,18 +162,24 @@ async function* streamXlsRowsImpl(
   }
 
   // header: 1 → array-of-arrays. raw: true → keep numeric/Date as-is rather
-  // than stringifying. blankrows: false → match XLSX behaviour where empty
-  // rows aren't yielded.
+  // than stringifying. blankrows: true → blank rows are filtered below, by the
+  // same rule as XLSX/CSV (SheetJS keeps rows of "" cells).
   const rows = xlsx.utils.sheet_to_json(sheet, {
     header: 1,
     raw: true,
-    blankrows: false,
+    blankrows: true,
   });
+  // SheetJS starts at the first row of `!ref` (e.g. A3), not at row 1.
+  const ref = sheet['!ref'];
+  const leading =
+    opts.keepBlankRows && typeof ref === 'string' ? xlsx.utils.decode_range(ref).s.r : 0;
 
   let yielded = 0;
-  for (const raw of rows) {
+  for (let i = -leading; i < rows.length; i++) {
     checkAbort(signal);
-    yield normaliseRow(raw);
+    const row = i < 0 ? [] : applyKeepBlankRows(normaliseRow(rows[i]!), opts.keepBlankRows);
+    if (row === undefined) continue;
+    yield row;
     yielded++;
     if (yielded >= opts.maxRows) return;
   }

@@ -49,6 +49,14 @@ export interface ReadOptions {
    * files, `','` for everything else. Pass any single character to override.
    */
   separator?: string;
+  /**
+   * Yield blank rows (no cells, or every value `null`/`""`) as `[]` instead of
+   * skipping them. XLSX also fills rows the file omits, so the row at index
+   * `i` is spreadsheet row `i + 1` (CSV: line-based record `i + 1`), which
+   * lets validation errors cite real row numbers. Counts toward `maxRows`.
+   * Default `false`: blank rows are skipped in every format.
+   */
+  keepBlankRows?: boolean;
   /** Cancel the read at any point. Aborting before the first row works. */
   signal?: AbortSignal;
 }
@@ -120,6 +128,7 @@ async function* dispatch(
       if (o.parseDates !== undefined) xlsxOpts.parseDates = o.parseDates;
       if (o.sharedStringsMaxBytes !== undefined)
         xlsxOpts.sharedStringsMaxBytes = o.sharedStringsMaxBytes;
+      if (o.keepBlankRows !== undefined) xlsxOpts.keepBlankRows = o.keepBlankRows;
       if (o.signal !== undefined) xlsxOpts.signal = o.signal;
       inner = streamXlsxRows(file, xlsxOpts);
       break;
@@ -129,6 +138,7 @@ async function* dispatch(
       if (o.maxRows !== undefined) csvOpts.maxRows = o.maxRows;
       if (o.csvEncoding !== undefined) csvOpts.encoding = o.csvEncoding;
       if (o.separator !== undefined) csvOpts.separator = o.separator;
+      if (o.keepBlankRows !== undefined) csvOpts.keepBlankRows = o.keepBlankRows;
       if (o.signal !== undefined) csvOpts.signal = o.signal;
       inner = streamCsvRows(file, csvOpts);
       break;
@@ -139,6 +149,7 @@ async function* dispatch(
       if (o.sheetName !== undefined) xlsOpts.sheetName = o.sheetName;
       if (o.parseDates !== undefined) xlsOpts.parseDates = o.parseDates;
       if (o.xlsMaxBytes !== undefined) xlsOpts.xlsMaxBytes = o.xlsMaxBytes;
+      if (o.keepBlankRows !== undefined) xlsOpts.keepBlankRows = o.keepBlankRows;
       if (o.signal !== undefined) xlsOpts.signal = o.signal;
       inner = streamXlsRows(file, xlsOpts);
       break;

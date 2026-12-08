@@ -47,6 +47,7 @@ import {
 import { parseDateFormatMask } from './styles.js';
 import { createRowParser } from './rowParser.js';
 import { checkAbort, abortable } from '../utils/abort.js';
+import { applyKeepBlankRows } from '../utils/blankRow.js';
 import type { Row } from '../types.js';
 
 const ROOT_RELS_PATH = '_rels/.rels';
@@ -64,6 +65,11 @@ export interface XlsxStreamOptions {
   sheetName?: string;
   parseDates?: boolean;
   sharedStringsMaxBytes?: number;
+  /**
+   * Yield blank rows as `[]`, including rows the sheet XML omits, so the row
+   * at index `i` is spreadsheet row `i + 1`. Default `false`: skip them.
+   */
+  keepBlankRows?: boolean;
   signal?: AbortSignal;
 }
 
@@ -72,6 +78,7 @@ interface ResolvedOptions {
   sheetName: string | undefined;
   parseDates: boolean;
   sharedStringsMaxBytes: number;
+  keepBlankRows: boolean;
   signal: AbortSignal | undefined;
 }
 
@@ -81,6 +88,7 @@ function resolveOptions(o: XlsxStreamOptions | undefined): ResolvedOptions {
     sheetName: o?.sheetName,
     parseDates: o?.parseDates ?? true,
     sharedStringsMaxBytes: o?.sharedStringsMaxBytes ?? DEFAULT_SHARED_STRINGS_MAX,
+    keepBlankRows: o?.keepBlankRows ?? false,
     signal: o?.signal,
   };
 }
@@ -239,7 +247,7 @@ async function* streamXlsxRowsImpl(
     // the first maxRows rows, then load just those entries. Memory is
     // proportional to the number of rows read, not to sharedStrings size.
     const neededIndices = await abortable(
-      collectSharedStringIndices(file, sheetEntry, opts.maxRows, signal),
+      collectSharedStringIndices(file, sheetEntry, opts.maxRows, opts.keepBlankRows, signal),
       signal,
     );
     checkAbort(signal);
@@ -278,6 +286,7 @@ async function* streamXlsxRowsImpl(
     dateFormatStyleIds,
     parseDates: opts.parseDates,
     date1904: isDate1904(workbookXml),
+    fillRowGaps: opts.keepBlankRows,
   });
 
   let yielded = 0;
@@ -287,7 +296,9 @@ async function* streamXlsxRowsImpl(
       checkAbort(signal);
       const { done, value } = await abortable(reader.read(), signal);
       if (done) {
-        for (const row of parser.end()) {
+        for (const parsed of parser.end()) {
+          const row = applyKeepBlankRows(parsed, opts.keepBlankRows);
+          if (row === undefined) continue;
           yield row;
           yielded++;
           if (yielded >= opts.maxRows) return;
@@ -295,7 +306,9 @@ async function* streamXlsxRowsImpl(
         }
         return;
       }
-      for (const row of parser.push(value)) {
+      for (const parsed of parser.push(value)) {
+        const row = applyKeepBlankRows(parsed, opts.keepBlankRows);
+        if (row === undefined) continue;
         yield row;
         yielded++;
         if (yielded >= opts.maxRows) return;
@@ -365,12 +378,15 @@ function ssiTagClose(s: string, start: number): number {
 
 /**
  * Pass 1 of the lazy-sharedStrings path: stream the sheet XML and collect the
- * set of shared-string indices referenced by the first `maxRows` rows.
+ * set of shared-string indices referenced by the first `maxRows` rows. Unless
+ * `countBlankRows`, rows without any non-empty `<v>`/`<t>` text don't count,
+ * because the reader skips them.
  */
 async function collectSharedStringIndices(
   file: Blob,
   sheetEntry: ZipEntry,
   maxRows: number,
+  countBlankRows: boolean,
   signal: AbortSignal | undefined,
 ): Promise<Set<number>> {
   const indices = new Set<number>();
@@ -382,6 +398,9 @@ async function collectSharedStringIndices(
   let pending = '';
   let rowsDone = 0;
   let inRow = false;
+  // shortcut: a shared string that is "" still counts as a value here, so a row
+  // made only of those stops the scan early; fine until such files show up.
+  let rowHasValue = false;
   let isSCell = false;
   let inV = false;
   let vText = '';
@@ -391,12 +410,14 @@ async function collectSharedStringIndices(
     switch (name) {
       case 'row':
         inRow = true;
+        rowHasValue = false;
         break;
       case 'c':
         if (inRow) isSCell = /\bt\s*=\s*["']s["']/.test(attrsStr);
         break;
       case 'v':
-        if (isSCell && inRow) { inV = true; vText = ''; }
+      case 't':
+        if (inRow) { inV = true; vText = ''; }
         break;
     }
     return selfClose ? onEnd(rawName) : false;
@@ -408,7 +429,7 @@ async function collectSharedStringIndices(
       case 'row':
         inRow = false;
         isSCell = false;
-        rowsDone++;
+        if (countBlankRows || rowHasValue) rowsDone++;
         if (rowsDone >= maxRows) return true;
         break;
       case 'c':
@@ -416,9 +437,13 @@ async function collectSharedStringIndices(
         inV = false;
         break;
       case 'v':
+      case 't':
         if (inV) {
-          const idx = Number.parseInt(vText.trim(), 10);
-          if (Number.isFinite(idx)) indices.add(idx);
+          if (vText.length > 0) rowHasValue = true;
+          if (name === 'v' && isSCell) {
+            const idx = Number.parseInt(vText.trim(), 10);
+            if (Number.isFinite(idx)) indices.add(idx);
+          }
           inV = false;
         }
         break;

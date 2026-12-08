@@ -214,6 +214,12 @@ interface ReadOptions {
   csvEncoding?: string;
   /** CSV/TSV only: field separator. Default ',' for .csv, '\t' for .tsv. */
   separator?: string;
+  /**
+   * Yield blank rows (no cells, or all values null/"") as [] instead of skipping them,
+   * so row i is spreadsheet row i + 1 (CSV: line i + 1) — handy for citing row numbers
+   * in validation errors. Counts toward maxRows. Default false: skipped in every format.
+   */
+  keepBlankRows?: boolean;
   /** Cancel the read at any point — including before the first row is yielded. */
   signal?: AbortSignal;
 }
