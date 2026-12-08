@@ -281,9 +281,8 @@ describe('streamRows / readRows', () => {
     expect(rows).toEqual([['a'], ['1']]);
   });
 
-  it('forwards all options through the XLS code path (api.ts:132-136)', async () => {
-    // Exercises the complete XLS option-forwarding block:
-    // maxRows, sheetName, parseDates, xlsMaxBytes, signal — all in one call.
+  it('forwards maxRows, sheetName, parseDates and signal through the XLS code path', async () => {
+    // All four in one call; xlsMaxBytes is not passed here.
     const xls = buildXls([['name'], ['Alice'], ['Bob'], ['Charlie']]);
     const ac = new AbortController(); // never aborted
     const rows = await readRows(asNamedFile(xls, 'book.xls'), {
