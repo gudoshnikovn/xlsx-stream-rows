@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import { XlsxStreamError } from '../src/errors.js';
-import { createRowParser, type RowParserContext } from '../src/xlsx/rowParser.js';
+import {
+  MAX_PENDING_LENGTH,
+  createRowParser,
+  type RowParserContext,
+} from '../src/xlsx/rowParser.js';
 import type { Row } from '../src/types.js';
 
 const ctx = (overrides: Partial<RowParserContext> = {}): RowParserContext => ({
@@ -308,5 +312,20 @@ describe('createRowParser — single-chunk parsing', () => {
       expect(() => parseAll(xml)).toThrow(XlsxStreamError);
       expect(() => parseAll(xml)).toThrow(`"${ref}"`);
     }
+  });
+});
+
+describe('createRowParser — pending buffer cap', () => {
+  it('throws XlsxStreamError when an unbalanced attribute quote hides the closing ">"', () => {
+    const p = createRowParser(ctx());
+    expect(p.push('<sheetData><row r="1"><c r="A1></c></row>')).toEqual([]);
+    expect(() => p.push('x'.repeat(MAX_PENDING_LENGTH))).toThrow(XlsxStreamError);
+  });
+
+  it('accepts a single valid push larger than the cap', () => {
+    const big = 'x'.repeat(MAX_PENDING_LENGTH + 1);
+    const xml = `<sheetData><row r="1"><c r="A1" t="str"><v>${big}</v></c></row></sheetData>`;
+    const p = createRowParser(ctx());
+    expect(p.push(xml)[0]?.[0]).toHaveLength(big.length);
   });
 });

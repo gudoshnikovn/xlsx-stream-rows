@@ -61,6 +61,12 @@ const CC_SQUOTE = 0x27;
 /** Excel's last column is XFD; anything wider is a corrupt or hostile file. */
 const MAX_COL = 16383;
 
+/**
+ * Cap on the unfinished tail (partial tag, comment, CDATA) carried between
+ * pushes. Only malformed XML, e.g. an unbalanced attribute quote, gets close.
+ */
+export const MAX_PENDING_LENGTH = 32 * 1024 * 1024;
+
 interface PendingCell {
   col: number;
   type: string;
@@ -451,6 +457,11 @@ export function createRowParser(ctx: RowParserContext): RowParser {
   function push(chunk: string): Row[] {
     completed = [];
     processChunk(pending + chunk);
+    if (pending.length > MAX_PENDING_LENGTH) {
+      throw new XlsxStreamError(
+        `Unterminated XML construct exceeds ${MAX_PENDING_LENGTH} characters; sheet XML is malformed`,
+      );
+    }
     const out = completed;
     completed = [];
     return out;
