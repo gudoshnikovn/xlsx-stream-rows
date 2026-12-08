@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 
-import { XlsxStreamError, readRows } from '../src/index.js';
+import { SharedStringsTooLargeError, XlsxStreamError, readRows } from '../src/index.js';
 import { buildXlsx } from './helpers/buildXlsx.js';
 
 function asNamedFile(bytes: Uint8Array, name: string): File {
@@ -126,6 +126,34 @@ describe('keepBlankRows — XLSX', () => {
     </sheetData>`;
     const file = await xlsx(sheet, ['a', '', 'b'], true);
     expect(await readRows(file, { maxRows: 2 })).toEqual([['a'], ['b']]);
+  });
+
+  // Filler makes sharedStrings.xml exceed sharedStringsMaxBytes, so a full
+  // load throws: the reads below show whether the fallback ran.
+  const filler = 'x'.repeat(2000);
+
+  it('maxRows skips the full shared-strings load when an empty string row has other data', async () => {
+    const sheet = `<sheetData>
+      <row r="1"><c><v>1</v></c><c t="s"><v>0</v></c></row>
+      <row r="2"><c t="s"><v>1</v></c></row>
+    </sheetData>`;
+    const file = await xlsx(sheet, ['', 'b', filler]);
+    expect(await readRows(file, { maxRows: 2, sharedStringsMaxBytes: 1000 })).toEqual([
+      [1, ''],
+      ['b'],
+    ]);
+  });
+
+  it('maxRows falls back to the full load when a row of shared strings is blank', async () => {
+    const sheet = `<sheetData>
+      <row r="1"><c t="s"><v>0</v></c><c t="s"><v>9</v></c></row>
+      <row r="2"><c t="s"><v>1</v></c></row>
+    </sheetData>`;
+    const file = await xlsx(sheet, ['', 'b', filler]);
+    await expect(readRows(file, { maxRows: 1, sharedStringsMaxBytes: 1000 })).rejects.toThrow(
+      SharedStringsTooLargeError,
+    );
+    expect(await readRows(file, { maxRows: 1 })).toEqual([['b']]);
   });
 
   it('maxRows with shared strings still resolves rows after skipped blanks', async () => {

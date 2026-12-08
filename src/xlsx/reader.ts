@@ -247,7 +247,7 @@ async function* streamXlsxRowsImpl(
     // Two-pass lazy loading: collect only the shared-string indices used by
     // the first maxRows rows, then load just those entries. Memory is
     // proportional to the number of rows read, not to sharedStrings size.
-    const neededIndices = await abortable(
+    const { indices: neededIndices, atRiskRows } = await abortable(
       collectSharedStringIndices(file, sheetEntry, opts.maxRows, opts.keepBlankRows, signal),
       signal,
     );
@@ -266,9 +266,9 @@ async function* streamXlsxRowsImpl(
       ]),
       signal,
     );
-    // Pass 1 counted rows of "" or missing strings as data; if any exist, the
-    // reader may skip such rows and need strings pass 1 never saw.
-    if (!opts.keepBlankRows && [...neededIndices].some((i) => !sharedStrings[i])) {
+    // Pass 1 counted rows made only of shared strings as data; if one of them
+    // is all "" or missing, the reader skips it and needs strings pass 1 never saw.
+    if (atRiskRows.some((row) => row.every((i) => !sharedStrings[i]))) {
       sharedStrings = await abortable(
         loadSharedStrings(file, entryByPath, paths.sharedStrings, opts.sharedStringsMaxBytes),
         signal,
@@ -391,7 +391,8 @@ async function loadDateFormatMask(
  *
  * Each lookup is recorded and answered with a non-empty stand-in, so blank-row
  * decisions match the reader's except for rows whose strings turn out to be
- * `""` or missing; the caller checks for those after loading.
+ * `""` or missing. Counted rows whose only values are shared strings are
+ * returned in `atRiskRows` (their indices) so the caller can check them.
  */
 async function collectSharedStringIndices(
   file: Blob,
@@ -399,15 +400,17 @@ async function collectSharedStringIndices(
   maxRows: number,
   keepBlankRows: boolean,
   signal: AbortSignal | undefined,
-): Promise<Set<number>> {
+): Promise<{ indices: Set<number>; atRiskRows: number[][] }> {
   const indices = new Set<number>();
+  const atRiskRows: number[][] = [];
   const recorder = new Proxy<string[]>([], {
     get(target, key) {
       if (typeof key === 'string') {
         const idx = Number(key);
         if (Number.isInteger(idx) && idx >= 0) {
           indices.add(idx);
-          return 'x';
+          // NUL cannot occur in XML text, so no real cell value starts with it.
+          return `\0${idx}`;
         }
       }
       return Reflect.get(target, key);
@@ -430,7 +433,13 @@ async function collectSharedStringIndices(
     const gaps = parser.lastGaps();
     for (let i = 0; i < rows.length; i++) {
       if (keepBlankRows) counted += (gaps[i] ?? 0) + 1;
-      else if (applyKeepBlankRows(rows[i]!, false) !== undefined) counted++;
+      else if (applyKeepBlankRows(rows[i]!, false) !== undefined) {
+        counted++;
+        const row = rows[i]!.filter((v) => v !== null && v !== '');
+        if (row.every((v) => typeof v === 'string' && v[0] === '\0')) {
+          atRiskRows.push(row.map((v) => Number((v as string).slice(1))));
+        }
+      }
       if (counted >= maxRows) return true;
     }
     return false;
@@ -450,7 +459,7 @@ async function collectSharedStringIndices(
     try { await reader.cancel(); } catch { /* already closed */ }
   }
 
-  return indices;
+  return { indices, atRiskRows };
 }
 
 // Regex to find <si> (or <ns:si>) opening and closing tags in sharedStrings.xml.
