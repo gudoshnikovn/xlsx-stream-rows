@@ -29,6 +29,7 @@
  *     arrived by then).
  */
 
+import { XlsxStreamError } from '../errors.js';
 import { decodeXml } from '../utils/decodeXml.js';
 import { excelSerialToDate } from '../utils/excelDate.js';
 import type { CellValue, Row } from '../types.js';
@@ -56,6 +57,9 @@ const CC_QMARK = 0x3f;
 const CC_EXCL = 0x21;
 const CC_DQUOTE = 0x22;
 const CC_SQUOTE = 0x27;
+
+/** Excel's last column is XFD; anything wider is a corrupt or hostile file. */
+const MAX_COL = 16383;
 
 interface PendingCell {
   col: number;
@@ -183,6 +187,11 @@ export function createRowParser(ctx: RowParserContext): RowParser {
         if (!inRow) return;
         const ref = attrs.get('r');
         const col = ref !== undefined ? colFromRef(ref) : colCursor;
+        if (col > MAX_COL) {
+          throw new XlsxStreamError(
+            `Cell reference "${ref ?? `column ${col + 1}`}" is beyond Excel's last column XFD`,
+          );
+        }
         colCursor = col + 1;
         cell = {
           col,

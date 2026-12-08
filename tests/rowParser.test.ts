@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { XlsxStreamError } from '../src/errors.js';
 import { createRowParser, type RowParserContext } from '../src/xlsx/rowParser.js';
 import type { Row } from '../src/types.js';
 
@@ -292,5 +293,20 @@ describe('createRowParser — single-chunk parsing', () => {
       <c r="A1" t="n"></c>
     </row></sheetData>`;
     expect(parseAll(xml)).toEqual([[null]]);
+  });
+
+  it('accepts the last Excel column XFD', () => {
+    const xml = `<sheetData><row r="1"><c r="XFD1"><v>1</v></c></row></sheetData>`;
+    const rows = parseAll(xml);
+    expect(rows[0]).toHaveLength(16384);
+    expect(rows[0]?.[16383]).toBe(1);
+  });
+
+  it('throws XlsxStreamError for a column reference beyond XFD', () => {
+    for (const ref of ['XFE1', 'ZZZZZ1', 'ZZZZZZZZZ1']) {
+      const xml = `<sheetData><row r="1"><c r="${ref}"><v>1</v></c></row></sheetData>`;
+      expect(() => parseAll(xml)).toThrow(XlsxStreamError);
+      expect(() => parseAll(xml)).toThrow(`"${ref}"`);
+    }
   });
 });
