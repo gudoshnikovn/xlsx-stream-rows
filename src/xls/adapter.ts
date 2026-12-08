@@ -23,6 +23,7 @@ import {
 import type { CellValue, Row } from '../types.js';
 import { checkAbort } from '../utils/abort.js';
 import { applyKeepBlankRows } from '../utils/blankRow.js';
+import { excelSerialToDate } from '../utils/excelDate.js';
 
 export interface XlsStreamOptions {
   maxRows?: number;
@@ -75,11 +76,12 @@ function resolveOptions(o: XlsStreamOptions | undefined): ResolvedXlsOptions {
 }
 
 interface XlsxModule {
-  read: (data: ArrayBuffer | Uint8Array, opts?: { type?: string; cellDates?: boolean }) => XlsxWorkbook;
+  read: (data: ArrayBuffer | Uint8Array, opts?: { type?: string; cellNF?: boolean }) => XlsxWorkbook;
+  SSF: { is_date: (fmt: string) => boolean };
   utils: {
     sheet_to_json: (
       sheet: XlsxSheet,
-      opts?: { header?: 1; raw?: boolean; defval?: unknown; blankrows?: boolean },
+      opts?: { header?: 1; raw?: boolean; defval?: unknown; blankrows?: boolean; UTC?: boolean },
     ) => unknown[][];
     decode_range: (ref: string) => { s: { r: number; c: number } };
   };
@@ -88,6 +90,7 @@ interface XlsxModule {
 interface XlsxWorkbook {
   SheetNames: string[];
   Sheets: Record<string, XlsxSheet>;
+  Workbook?: { WBProps?: { date1904?: boolean } };
 }
 
 type XlsxSheet = Record<string, unknown>;
@@ -119,7 +122,9 @@ async function loadWorkbook(file: Blob, opts: ResolvedXlsOptions): Promise<Loade
   checkAbort(opts.signal);
   const buf = await file.arrayBuffer();
   checkAbort(opts.signal);
-  return { wb: xlsx.read(buf, { type: 'array', cellDates: opts.parseDates }), xlsx };
+  // cellNF keeps each cell's number format (`z`) so date cells can be found;
+  // we convert their serials ourselves (see utcDates).
+  return { wb: xlsx.read(buf, { type: 'array', cellNF: opts.parseDates }), xlsx };
 }
 
 export async function openXlsWorkbook(
@@ -156,13 +161,17 @@ async function* streamXlsRowsImpl(
     throw new SheetNotFoundError(sheetName, wb.SheetNames);
   }
 
+  if (opts.parseDates) utcDates(sheet, xlsx, wb.Workbook?.WBProps?.date1904 === true);
+
   // header: 1 → array-of-arrays. raw: true → keep numeric/Date as-is rather
   // than stringifying. blankrows: true → blank rows are filtered below, by the
-  // same rule as XLSX/CSV (SheetJS keeps rows of "" cells).
+  // same rule as XLSX/CSV (SheetJS keeps rows of "" cells). UTC: true → yield
+  // our Dates as-is instead of shifting them to local time.
   const rows = xlsx.utils.sheet_to_json(sheet, {
     header: 1,
     raw: true,
     blankrows: true,
+    UTC: true,
   });
   // SheetJS starts at the first row of `!ref` (e.g. A3), not at row 1.
   const ref = sheet['!ref'];
@@ -177,6 +186,24 @@ async function* streamXlsRowsImpl(
     yield row;
     yielded++;
     if (yielded >= opts.maxRows) return;
+  }
+}
+
+/**
+ * Turn date-formatted numeric cells into Dates with our own converter, so XLS
+ * dates are the same UTC instants the XLSX reader returns. SheetJS's own
+ * conversion differs at serial 60 and drops milliseconds, and sheet_to_json
+ * shifts its Dates to local time.
+ */
+function utcDates(sheet: XlsxSheet, xlsx: XlsxModule, date1904: boolean): void {
+  for (const key in sheet) {
+    if (key.startsWith('!')) continue;
+    const cell = sheet[key] as { t?: string; v?: unknown; z?: unknown };
+    if (cell.t !== 'n' || typeof cell.v !== 'number' || typeof cell.z !== 'string') continue;
+    if (!xlsx.SSF.is_date(cell.z)) continue;
+    cell.t = 'd';
+    // 1904 serial + 1462 = 1900 serial for the same day (as in rowParser).
+    cell.v = excelSerialToDate(date1904 ? cell.v + 1462 : cell.v);
   }
 }
 
