@@ -16,10 +16,11 @@ function asNamedFile(bytes: Uint8Array, name: string): File {
 
 const csv = (s: string): File => asNamedFile(new TextEncoder().encode(s), 'data.csv');
 
-async function xlsx(sheetData: string, sharedStrings?: string[]): Promise<File> {
+async function xlsx(sheetData: string, sharedStrings?: string[], deflate = false): Promise<File> {
   const bytes = await buildXlsx({
     sheets: [{ name: 'S', sheetData }],
     ...(sharedStrings ? { sharedStrings } : {}),
+    deflate,
   });
   return asNamedFile(bytes, 'data.xlsx');
 }
@@ -99,6 +100,32 @@ describe('keepBlankRows — XLSX', () => {
     await expect(readRows(await xlsx(sheet), { keepBlankRows: true })).rejects.toThrow(
       XlsxStreamError,
     );
+  });
+
+  it('streams a huge gap lazily: maxRows stops after 5 rows', async () => {
+    const sheet = '<sheetData><row r="1000000"><c><v>1</v></c></row></sheetData>';
+    const rows = await readRows(await xlsx(sheet), { keepBlankRows: true, maxRows: 5 });
+    expect(rows).toEqual([[], [], [], [], []]);
+  });
+
+  it('keeps the whole gap when not limited', async () => {
+    const sheet = '<sheetData><row r="1000"><c><v>1</v></c></row></sheetData>';
+    const rows = await readRows(await xlsx(sheet), { keepBlankRows: true });
+    expect(rows.length).toBe(1000);
+    expect(rows[999]).toEqual([1]);
+  });
+
+  it('maxRows does not lose text when a row holds only an empty shared string', async () => {
+    // Deflate plus the comment push row 3 into a later chunk, so the prescan
+    // stops before seeing it unless it re-checks for "" strings.
+    const sheet = `<sheetData>
+      <row r="1"><c t="s"><v>0</v></c></row>
+      <row r="2"><c t="s"><v>1</v></c></row>
+      <!--${'pad '.repeat(500_000)}-->
+      <row r="3"><c t="s"><v>2</v></c></row>
+    </sheetData>`;
+    const file = await xlsx(sheet, ['a', '', 'b'], true);
+    expect(await readRows(file, { maxRows: 2 })).toEqual([['a'], ['b']]);
   });
 
   it('maxRows with shared strings still resolves rows after skipped blanks', async () => {
