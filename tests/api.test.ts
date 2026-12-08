@@ -208,6 +208,13 @@ describe('streamRows / readRows', () => {
     expect(rows).toEqual([['a', 'b'], ['1', '2']]);
   });
 
+  it('csvEncoding wins over a UTF-8 BOM (#6)', async () => {
+    // UTF-8 BOM + "Да,1\n" in windows-1251
+    const bytes = new Uint8Array([0xef, 0xbb, 0xbf, 0xc4, 0xe0, 0x2c, 0x31, 0x0a]);
+    const rows = await readRows(asNamedFile(bytes, 'd.csv'), { csvEncoding: 'windows-1251' });
+    expect(rows).toEqual([['Да', '1']]);
+  });
+
   it('reads .tsv file with tab separator by default', async () => {
     const rows = await readRows(asNamedFile(utf8('a\tb\n1\t2\n'), 'data.tsv'));
     expect(rows).toEqual([['a', 'b'], ['1', '2']]);

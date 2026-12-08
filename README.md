@@ -148,7 +148,7 @@ const rows = await readRows(file, { parseDates: false }); // 44197 instead of ne
 
 ### CSV with non-UTF encoding
 
-UTF-8, UTF-16 LE, and UTF-16 BE BOMs are auto-detected. For other encodings (e.g. Windows-1251 / cp1251), pass `csvEncoding`:
+UTF-8, UTF-16 LE, and UTF-16 BE BOMs are auto-detected. For other encodings (e.g. Windows-1251 / cp1251), pass `csvEncoding`. An explicit `csvEncoding` takes precedence over a BOM; the BOM bytes are still skipped:
 
 ```ts
 const rows = await readRows(file, { csvEncoding: 'windows-1251' });
@@ -169,7 +169,7 @@ const rows = await readRows(file, { csvEncoding: 'windows-1251' });
 
 **OOXML variants** (`.xlsm`, `.xltx`, `.xltm`) share the same ZIP + OPC structure as `.xlsx` — the streaming parser handles them identically.
 
-**Encoding** (CSV/TSV): UTF-8 by default. UTF-8 BOM, UTF-16 LE BOM, and UTF-16 BE BOM are auto-detected. Any other encoding (e.g. `'windows-1251'`) can be passed via the `csvEncoding` option — any label recognised by the [WHATWG Encoding Standard](https://encoding.spec.whatwg.org/#names-and-labels) is accepted.
+**Encoding** (CSV/TSV): UTF-8 by default. UTF-8 BOM, UTF-16 LE BOM, and UTF-16 BE BOM are auto-detected when `csvEncoding` is not passed. Any encoding (e.g. `'windows-1251'`) can be passed via the `csvEncoding` option and wins over a BOM — any label recognised by the [WHATWG Encoding Standard](https://encoding.spec.whatwg.org/#names-and-labels) is accepted.
 
 **Custom separator** (CSV/TSV): pass `separator` to override the default (`,` for `.csv`, `\t` for `.tsv`):
 ```ts
@@ -210,7 +210,7 @@ interface ReadOptions {
   sharedStringsMaxBytes?: number;
   /** XLS only: cap on the file size loaded into memory. Default 50 MiB. */
   xlsMaxBytes?: number;
-  /** CSV/TSV only: text encoding. UTF-8/16 BOMs are auto-detected. Default 'utf-8'. */
+  /** CSV/TSV only: text encoding; wins over a BOM. Default: BOM-detected, else 'utf-8'. */
   csvEncoding?: string;
   /** CSV/TSV only: field separator. Default ',' for .csv, '\t' for .tsv. */
   separator?: string;

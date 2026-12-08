@@ -40,8 +40,9 @@ export interface ReadOptions {
   /** XLS-only: cap on the file size loaded into memory. Default 50 MiB. */
   xlsMaxBytes?: number;
   /**
-   * CSV/TSV-only: explicit text encoding (e.g. `'windows-1251'`). UTF-8 / UTF-16
-   * BOMs are auto-detected and override this. Default `'utf-8'`.
+   * CSV/TSV-only: explicit text encoding (e.g. `'windows-1251'`). Takes
+   * precedence over a BOM (the BOM bytes are still skipped). When omitted, a
+   * UTF-8 / UTF-16 BOM selects the encoding, else `'utf-8'`.
    */
   csvEncoding?: string;
   /**

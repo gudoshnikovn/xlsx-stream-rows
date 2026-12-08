@@ -16,8 +16,9 @@ export interface CsvStreamOptions {
   /** Stop after yielding this many rows. */
   maxRows?: number;
   /**
-   * Text encoding to use. Defaults to 'utf-8'. UTF-8 / UTF-16 LE / UTF-16 BE
-   * BOMs are auto-detected and override this option.
+   * Text encoding to use. When omitted, a UTF-8 / UTF-16 LE / UTF-16 BE BOM
+   * selects the encoding, else 'utf-8'. An explicit encoding always wins; a
+   * leading BOM is still skipped.
    */
   encoding?: string;
   /**
@@ -38,7 +39,7 @@ export interface CsvWorkbookInfo {
 
 interface ResolvedCsvOptions {
   maxRows: number;
-  encoding: string;
+  encoding: string | undefined;
   separator: string | undefined;
   keepBlankRows: boolean;
   signal: AbortSignal | undefined;
@@ -47,7 +48,7 @@ interface ResolvedCsvOptions {
 function resolveOptions(o: CsvStreamOptions | undefined): ResolvedCsvOptions {
   return {
     maxRows: o?.maxRows ?? Number.POSITIVE_INFINITY,
-    encoding: o?.encoding ?? 'utf-8',
+    encoding: o?.encoding,
     separator: o?.separator,
     keepBlankRows: o?.keepBlankRows ?? false,
     signal: o?.signal,
@@ -117,13 +118,19 @@ async function* streamCsvRowsImpl(
   const { signal } = opts;
   checkAbort(signal);
 
-  const { encoding, skip } = await abortable(detectBom(file, opts.encoding), signal);
+  const bom = await abortable(detectBom(file, 'utf-8'), signal);
   checkAbort(signal);
+  const explicit = opts.encoding !== undefined;
+  const encoding = opts.encoding ?? bom.encoding;
 
-  const bytes = skip > 0 ? file.slice(skip) : file;
+  const bytes = bom.skip > 0 ? file.slice(bom.skip) : file;
   // DOM lib types TextDecoderStream's writable as WritableStream<BufferSource>;
   // pipeThrough wants <Uint8Array, …>. Same shim as elsewhere.
-  const td = new TextDecoderStream(encoding) as unknown as ReadableWritablePair<
+  // ignoreBOM for explicit encodings: the BOM was already sliced off above, so
+  // the decoder must not strip a second one.
+  const td = new TextDecoderStream(encoding, {
+    ignoreBOM: explicit,
+  }) as unknown as ReadableWritablePair<
     string,
     Uint8Array
   >;
