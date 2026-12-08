@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Earlier versions are documented in [GitHub Releases](https://github.com/gudoshnikovn/xlsx-stream-rows/releases).
 
+## [1.4.1] - 2026-12-08
+
+### Fixed
+
+- **`maxRows` previews of large XLSX files are fast again when the file contains empty shared strings.** In 1.4.0 a single empty shared string in the preview rows made the reader load the entire shared-strings table, so a 10-row preview of a large file could take hundreds of milliseconds and several hundred MB of memory instead of a few milliseconds. The full load now happens only when a preview row may actually turn out blank. ([#14](https://github.com/gudoshnikovn/xlsx-stream-rows/issues/14))
+
 ## [1.4.0] - 2026-12-08
 
 > **⚠️ Behaviour changes — read before upgrading**
@@ -43,4 +49,5 @@ These changes harden the reader against malformed or malicious files. All new er
 - **CSV fields and XLSX tag and text data are capped at 32 MiB.** Malformed input, such as an unterminated quote, now fails with a clear error instead of consuming memory without bound, and it fails much faster than before. ([#7](https://github.com/gudoshnikovn/xlsx-stream-rows/issues/7))
 - **Rows are capped at 16,384 cells** (Excel's column count) and inline string text is length-capped. With `maxRows`, shared strings loaded on demand now respect `sharedStringsMaxBytes`, so a malformed `sharedStrings.xml` can no longer grow memory without bound. ([#12](https://github.com/gudoshnikovn/xlsx-stream-rows/issues/12))
 
+[1.4.1]: https://github.com/gudoshnikovn/xlsx-stream-rows/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/gudoshnikovn/xlsx-stream-rows/compare/v.1.3.2...v1.4.0
