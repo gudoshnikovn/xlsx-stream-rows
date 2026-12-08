@@ -202,6 +202,9 @@ export function createRowParser(ctx: RowParserContext): RowParser {
         if (!inRow) return;
         const ref = attrs.get('r');
         const col = ref !== undefined ? colFromRef(ref) : colCursor;
+        if (col < 0) {
+          throw new XlsxStreamError(`Cell reference "${ref}" has no column letters`);
+        }
         if (col > MAX_COL) {
           throw new XlsxStreamError(
             `Cell reference "${ref ?? `column ${col + 1}`}" is beyond Excel's last column XFD`,

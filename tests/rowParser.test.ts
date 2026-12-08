@@ -313,6 +313,19 @@ describe('createRowParser — single-chunk parsing', () => {
       expect(() => parseAll(xml)).toThrow(`"${ref}"`);
     }
   });
+
+  it('throws XlsxStreamError for a cell reference without column letters', () => {
+    for (const ref of ['1', '']) {
+      const xml = `<sheetData><row r="1"><c r="${ref}"><v>5</v></c></row></sheetData>`;
+      expect(() => parseAll(xml)).toThrow(XlsxStreamError);
+      expect(() => parseAll(xml)).toThrow(`Cell reference "${ref}" has no column letters`);
+    }
+  });
+
+  it('places cells without an r attribute by the running column counter', () => {
+    const xml = `<sheetData><row r="1"><c><v>5</v></c><c><v>6</v></c></row></sheetData>`;
+    expect(parseAll(xml)).toEqual([[5, 6]]);
+  });
 });
 
 describe('createRowParser — pending buffer cap', () => {
